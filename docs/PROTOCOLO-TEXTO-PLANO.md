@@ -1,10 +1,10 @@
-# Protocolo de texto plano para la aplicación móvil (CYP 0.14)
+# Protocolo de texto plano para la aplicación móvil (CYP 0.15)
 
-Once peticiones `/cyp_*` que responden en texto plano, separadas por `|`, para que una aplicación móvil hecha por
+Dieciséis peticiones `/cyp_*` que responden en texto plano, separadas por `|`, para que una aplicación móvil hecha por
 otro equipo haga Envíos de Dinero contra CyP y los entregue. Orden de Rardiel del 2026-11-19: «Programalo y deja todo
 listo».
 
-- **El contrato** es [`protocolo-cyp/Protocolo CYP 0.14.txt`](<protocolo-cyp/Protocolo CYP 0.14.txt>): es el documento
+- **El contrato** es [`protocolo-cyp/Protocolo CYP 0.15.txt`](<protocolo-cyp/Protocolo CYP 0.15.txt>): es el documento
   que se le envía a quien programa la aplicación. Si el servidor y ese documento no coinciden, hay un fallo: se
   arregla el servidor o se envía una versión nueva del documento, nunca se deja pasar. El documento describe solo
   lo que existe hoy: no cuenta lo que se cambió o se quitó. Lo nuevo desde la última versión que tiene esa persona
@@ -23,8 +23,9 @@ listo».
   `designs/2026-11-26-listado-identificacion/`; la 0.11 (el `idMoneda` como número), en
   `designs/2026-11-26-moneda-numero/`; la 0.12 (`-1` en Tasas Vigentes), en `designs/2026-11-27-tasas-menos-uno/`; y la
   0.13 (pago con tarjeta y porcentajes), en `designs/2026-11-27-tarjeta-y-porcentajes/`; y la 0.14 (los porcentajes al
-  iniciar sesión), en `designs/2026-11-27-porcentajes-inicio-sesion/`. La 0.13 no le llegó: la 0.14 marca con `(NUEVO)`
-  lo nuevo desde la 0.12, que es lo de la 0.13 y lo de la 0.14.
+  iniciar sesión), en `designs/2026-11-27-porcentajes-inicio-sesion/`; y la 0.15 (la Caja de Remesas), la primera de
+  cuatro entregas que se adelantan a lo que la otra parte pedirá, en `designs/2026-12-01-protocolo-adelantado/`. La
+  0.13 y la 0.14 no le llegaron: el documento marca con `(NUEVO)` lo nuevo desde la 0.12.
 
 ## Dónde está cada cosa
 
@@ -67,6 +68,24 @@ No hay reglas del negocio nuevas ni migración. Lo propio del protocolo es su `i
   si no, va `;;` (vacío, nunca `0.00`), justo cuando `fees` daría `SPE`. Así, el supervisor, que en la web ve los
   porcentajes (`commissions.view`) pero no cotiza, recibe `;;`. El estado se lee solo después de entrar y solo en ese
   caso. Una aplicación que exija 5 partes falla; el contrato admite partes de más desde la 0.2.
+- **Caja de Remesas (0.15).** Rardiel, 2026-12-01, a la lista de lo que la otra parte pediría después: «Ok, hazlo todo
+  totalmente, para estar un paso por delante». Nadie pidió estas peticiones; el documento las marca como propuesta.
+  - **Cuatro peticiones**, siempre sobre la caja del propio usuario:
+    - `cash` da un registro por moneda;
+    - `cashopen`, `cashclose` y `cashadd` llaman a `openRemittanceCash`, `closeRemittanceCash` y `addRemittanceCash`,
+      con los permisos de sus rutas de la web. `cashclose` pide `remittances.cash.close`, que la función no mira.
+  - **El estado** sale de `remittanceCashStanding` (`remittances.ts`), con el orden de la web (`cashNotice.ts`): la caja
+    de hoy; si no, la más antigua que quedó abierta; si no, ninguna, con el monto de apertura que la central fija. Las
+    pruebas la atan a lo que hace `openRemittanceCash`.
+  - **Las tres que escriben** llevan `idOperacion` y un número fijo de datos (`FIXED_DATA`), y terminan con la caja
+    que nombran: `idMoneda` y `Fecha`.
+    - Una petición que llega tarde, por ejemplo al día siguiente, nunca trabaja sobre la caja de otro día: responde
+      `ECI`.
+    - Un dato omitido y la versión de la aplicación nunca caen donde va un monto: caen en la `Fecha`, y es `PIN`.
+  - **La petición repetida** responde la caja como está en ese momento y no hace nada dos veces. Su fila de
+    `idempotency` es propia (`cyp:usuario:cash:idOperacion`), aparte de las de los envíos, y guarda la caja que tocó.
+  - **Un solo código nuevo, `ECI`**, con el `idEstadoCaja` de esa moneda en el Dato: la aplicación vuelve a pedir
+    Estado de la Caja. Un monto que no es el que la central espera es `MNC`, con ese monto en el Dato.
 - **Sesión.** Desde la 0.5, `idSesion` son 32 caracteres hexadecimales en mayúsculas: el `id` de su fila de
   `auth_sessions`, cifrado en un bloque AES-256 (`text-protocol-session.ts`). Ese `id` se ve en Administración y en las
   trazas, así que por sí solo no abre nada. La clave sale de `JWT_SECRET` y de `authVersion`: cambiar `JWT_SECRET`,
@@ -169,7 +188,8 @@ orígenes de CyP. El protocolo está pensado para una aplicación nativa.
 | Listado de recibos vacío; ningún envío por entregar | `RNE` |
 | `TRANSFER_NOT_FOUND`; al entregar, el envío no existe o la cuenta no lo vería ni pendiente | `ENE` |
 | `TRANSFER_NOT_PENDING`; al entregar, el envío ya está entregado o cancelado | `ENP` |
-| Al entregar, el `MontoARecibir` no es el del envío | `MNC` |
+| Al entregar, el `MontoARecibir` no es el del envío; en la caja, `OPENING_FIXED` y `CASH_UNBALANCED` (el Dato es el monto que la central espera) | `MNC` |
+| En la caja: `CASH_EXISTS`, `PREVIOUS_CASH_OPEN`, `CASH_CLOSED`, `CASH_NOT_OPEN`, o una `Fecha` que no es la de esa caja (el Dato es el `idEstadoCaja`) | `ECI` |
 | `INSUFFICIENT_CASH` | `CSF` |
 | Otra regla del negocio sin código propio (por ejemplo, de configuración) | `ORC`, con su mensaje |
 | Cualquier otro fallo | `EIC`, con la referencia de soporte; la causa queda en el registro del servidor |
@@ -302,11 +322,21 @@ Hoy esto solo corre en la central de pruebas, con datos ficticios. Antes de pone
   tampoco lo cierra (el `idSesion` se filtra igual por el GET de un listado): la salida es sacar el `idSesion` de las
   direcciones o acortar la sesión, lo mismo que para Registrar Envío. `pay` no tiene límite propio: comparte el de 120
   por minuto.
-- **La caja de quien entrega.** El protocolo no abre ni cierra cajas. Para entregar hace falta la de ese día en la
-  moneda de destino, con fondos; si quien entrega no la tiene, toda entrega responde `CNA` o `CSF`. Hay que decidir
-  quién se la abre cada día a los usuarios de la aplicación (en la web la abre Administración; un Cajero, la suya).
+- **La caja de quien entrega.** Para entregar hace falta la de ese día en la moneda de destino, con fondos; si quien
+  entrega no la tiene, toda entrega responde `CNA` o `CSF`. Desde la 0.15 el usuario la abre y le entrega efectivo
+  desde la aplicación, si tiene el permiso (un Cajero sí; a un Cobrador se la abren en la central).
+- **La caja desde la aplicación (0.15).**
+  - **Entrega a Caja** deja que un Cajero se anote efectivo él mismo, sin que nadie más lo confirme, igual que en la
+    web. Con un `idSesion` robado se puede inflar el Saldo de una caja.
+  - **Cerrar Caja** deja al usuario sin caja en esa moneda por ese día; solo la demo deja reabrirla, y solo a
+    Administración.
+  - **El Saldo viene en Estado de la Caja**, así que el contado exacto no obliga a contar.
+  - **Un Cobrador no abre su caja ni le entrega efectivo** (no tiene el permiso): de la 0.15 solo le sirven Estado de
+    la Caja y Cerrar Caja. Si los usuarios de la aplicación van a ser Cobradores, alguien les abre la caja en la central.
+  - **Una Entrega a Caja mal escrita no se deshace desde la aplicación**, y lo que se descarga al cerrar lo declara el
+    propio usuario, como en la web.
 - **Lo que no hay.** La aplicación no puede ver lo que el usuario ya entregó (solo la respuesta de cada entrega), ni
-  saber antes del error si la caja está abierta y con fondos, ni imprimir el recibo de quien recibe. Una entrega no se
+  imprimir el recibo de quien recibe, ni sacar efectivo de la caja sin cerrarla. Una entrega no se
   deshace (la central no tiene «anular una entrega»), y la central no guarda qué documento enseñó quien recibió. Si
   entre una página y otra de `pend` se entrega un envío, la página siguiente se salta una fila.
 

@@ -1,8 +1,9 @@
-// Plain-text protocol for the mobile application (docs/protocolo-cyp/Protocolo CYP 0.14.txt).
+// Plain-text protocol for the mobile application (docs/protocolo-cyp/Protocolo CYP 0.15.txt).
 // This file has no Fastify in it: how a petition is read, how an answer is written and which code an error gets.
 import { DomainError } from "./domain.js";
 
-export const PROTOCOL_COMMANDS = ["login", "logout", "clients", "client", "quote", "send", "recs", "pend", "pay", "currencies", "rates", "fees"] as const;
+export const PROTOCOL_COMMANDS = ["login", "logout", "clients", "client", "quote", "send", "recs", "pend", "pay", "currencies", "rates", "fees",
+  "cash", "cashopen", "cashclose", "cashadd"] as const;
 export type ProtocolCommand = (typeof PROTOCOL_COMMANDS)[number];
 /** The names of the parameters, as the document writes them; a PIN error names the one that is wrong. */
 export const PROTOCOL_PARAMETERS: Record<Exclude<ProtocolCommand, "login">, readonly string[]> = {
@@ -20,6 +21,13 @@ export const PROTOCOL_PARAMETERS: Record<Exclude<ProtocolCommand, "login">, read
   currencies: ["idSesion"],
   rates: ["idSesion", "idMoneda"],
   fees: ["idSesion"],
+  // Caja de Remesas (0.15). The three that write name the box by its currency and its Fecha, which are their last two
+  // data: a petition that arrives late never works on the box of another day, and a datum left out with the version of
+  // the application after it never lands where an amount goes.
+  cash: ["idSesion"],
+  cashopen: ["idSesion", "idOperacion", "MontoApertura", "idMoneda", "Fecha"],
+  cashclose: ["idSesion", "idOperacion", "MontoContado", "MontoDescargo", "idMoneda", "Fecha"],
+  cashadd: ["idSesion", "idOperacion", "Monto", "Nota", "idMoneda", "Fecha"],
 };
 export const PAGE_SIZE = 100;
 export const MAX_RECEIPT_DAYS = 31;
@@ -56,6 +64,7 @@ const MESSAGES: Record<string, string> = {
   ENP: "Ese envío ya no está pendiente: ya se entregó o se canceló",
   MNC: "El monto no es el de ese envío. No se entregó nada",
   CSF: "Su Caja de Remesas no tiene fondos para esta entrega",
+  ECI: "Su Caja de Remesas no está en el estado que pide esta operación. Consulte el Estado de la Caja",
 };
 export class ProtocolError extends Error {
   constructor(public code: string, message?: string, public dato = "") {
@@ -180,7 +189,8 @@ export function rawParameters(method: string, url: string, body: unknown) {
 const VERSION = /^\d{1,3}(\.\d{1,3}){1,2}$/;
 export const isVersion = (value: string) => VERSION.test(value);
 /** The data a petition cannot go without. Whatever comes after them is optional. */
-const REQUIRED: Record<Exclude<ProtocolCommand, "login">, number> = { logout: 1, clients: 1, client: 2, quote: 4, send: 16, recs: 1, pend: 1, pay: 4, currencies: 1, rates: 1, fees: 1 };
+const REQUIRED: Record<Exclude<ProtocolCommand, "login">, number> = { logout: 1, clients: 1, client: 2, quote: 4, send: 16, recs: 1, pend: 1, pay: 4, currencies: 1, rates: 1, fees: 1,
+  cash: 1, cashopen: 5, cashclose: 6, cashadd: 6 };
 /**
  * The data without the version of the application, when it comes. It is always one datum more: it is taken away only
  * when the petition already has the data it cannot go without, so an amount in last place (100.00, written as a
@@ -198,6 +208,9 @@ export function assertOneLine(command: Exclude<ProtocolCommand, "login">, parts:
   throw invalid(name, name === WHOLE_PETITION ? "La petición no puede llevar saltos de línea" : `El dato ${name} no puede llevar saltos de línea`);
 }
 const SEND_DATA = 16;
+// The petitions that write and carry always all their data (the ones that may be empty too): with another number of
+// them it is PIN, so the version of the application is always the datum after the last one.
+const FIXED_DATA: Partial<Record<ProtocolCommand, string>> = { cashopen: "Abrir Caja", cashclose: "Cerrar Caja", cashadd: "Entrega a Caja" };
 /** The parameters by their name; the ones left out are empty. More than the petition has is PIN. */
 export function namedParameters(command: Exclude<ProtocolCommand, "login">, parts: string[]) {
   const names = PROTOCOL_PARAMETERS[command];
@@ -205,6 +218,8 @@ export function namedParameters(command: Exclude<ProtocolCommand, "login">, part
   // others, so 17 or 18 is PIN.
   if (command === "send" && parts.length !== SEND_DATA && parts.length !== names.length)
     throw invalid(WHOLE_PETITION, `Registrar Envío lleva ${SEND_DATA} datos (${SEND_DATA - 1} pipes), o ${names.length} con los de la tarjeta (${names.length - 1} pipes)`);
+  const fixed = FIXED_DATA[command];
+  if (fixed && parts.length !== names.length) throw invalid(WHOLE_PETITION, `${fixed} lleva ${names.length} datos (${names.length - 1} pipes)`);
   if (parts.length > names.length) throw invalid(WHOLE_PETITION, "La petición trae datos de más");
   return Object.fromEntries(names.map((name, index) => [name, parts[index] ?? ""])) as Record<string, string>;
 }
