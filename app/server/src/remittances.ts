@@ -499,6 +499,22 @@ export function remittanceOpeningCarry(state: State, operatorId: string, currenc
   if (!previous || previous.status !== "closed" || previous.countedAmount === undefined) return undefined;
   return { cashId: previous.id, date: previous.date, amount: safeMoney(BigInt(previous.countedAmount) - BigInt(cashBalance(state, previous).discharged)) };
 }
+export type CashStanding = "none" | "open" | "closedToday" | "previousOpen";
+/**
+ * How the box of a user stands in one currency, by the rules of openRemittanceCash and currentCash, in the order the
+ * web tells them apart (cashNotice): the one of today decides (open, or closed and then no other opens today); with
+ * none of today, the oldest left open from an earlier day, which has to be closed first; with none of them,
+ * `fixedOpening` is what the next opening has to bring (OPENING_FIXED), undefined when any amount is taken.
+ */
+export function remittanceCashStanding(state: State, user: User, currency: Currency, now = new Date()): { standing: CashStanding; cash?: CashSession; fixedOpening?: number } {
+  const date = businessDate(now), own = state.remittances.cashSessions.filter((c) => c.operatorId === user.id && c.currency === currency);
+  const today = own.find((c) => c.date === date);
+  if (today) return { standing: today.status === "open" ? "open" : "closedToday", cash: today };
+  const earlier = own.filter((c) => c.status === "open" && c.date < date).sort((a, b) => a.date.localeCompare(b.date))[0];
+  if (earlier) return { standing: "previousOpen", cash: earlier };
+  const carry = remittanceOpeningCarry(state, user.id, currency, date);
+  return { standing: "none", ...(carry && (carry.amount !== 0 || !hasRemittancePermission(user, "remittances.cash.opening.edit")) ? { fixedOpening: carry.amount } : {}) };
+}
 export const cashView = (state: State, user: User, cash: CashSession) => {
   const balance = cashBalance(state, cash);
   return {

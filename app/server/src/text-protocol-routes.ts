@@ -1,4 +1,4 @@
-// Plain-text protocol for the mobile application: the petitions of docs/protocolo-cyp/Protocolo CYP 0.14.txt.
+// Plain-text protocol for the mobile application: the petitions of docs/protocolo-cyp/Protocolo CYP 0.15.txt.
 // Each one is a thin adapter in front of the same functions the JSON API uses; no rule of the business lives here.
 // Two things are its own: the idCliente (the number of the internal identification of the client instead of its id,
 // clientIds and clientOf) and, in Entregar Envío, the order of its checks and the idOperacion that tells a repetition
@@ -13,9 +13,11 @@ import { authorizeRequest, currentAccessUser, guardCatalogChanges, requireRemitt
 import { listRemittanceClients, remittanceClientContact } from "./remittance-client-search.js";
 import { pendingDeliveries } from "./remittance-delivery-search.js";
 import {
-  canSeeOutgoing, createRemittance, currencies, deliverableByReference, getCommissionPolicy, payoutOf, payRemittance, quoteRemittance, ratesInForce,
-  type AmountMode, type Currency, type Remittance,
+  addRemittanceCash, canSeeOutgoing, cashBalance, closeRemittanceCash, createRemittance, currencies, deliverableByReference, getCommissionPolicy,
+  openRemittanceCash, payoutOf, payRemittance, quoteRemittance, ratesInForce, remittanceCashStanding,
+  type AmountMode, type CashStanding, type Currency, type Remittance,
 } from "./remittances.js";
+import { hasRemittancePermission } from "../../shared/access.mjs";
 import {
   cardArchiveApplies, cardPaymentCharge, isCardholderNameDraft, isPaymentTextDraft, PaymentValidationError, totalPaidForTransfer,
   type CardType, type RemittancePaymentInput,
@@ -23,7 +25,7 @@ import {
 import { boundedId } from "./input-validation.js";
 import {
   assertOneLine, daysBetween, errorLine, hasLineBreak, invalid, isVersion, MAX_RECEIPT_DAYS, missing, moneyText, namedParameters, okLine, PAGE_SIZE,
-  parseDate, parseMoney, parsePage, percentText, PROTOCOL_COMMANDS, protocolErrorOf, ProtocolError, protocolStamp, rawParameters, record, typedText,
+  parseDate, parseMoney, parsePage, percentText, PROTOCOL_COMMANDS, PROTOCOL_PARAMETERS, protocolErrorOf, ProtocolError, protocolStamp, rawParameters, record, typedText,
   WHOLE_PETITION, withoutVersion, type ProtocolCommand,
 } from "./text-protocol.js";
 import { isShortSessionId, type sessionIdCodec } from "./text-protocol-session.js";
@@ -63,6 +65,9 @@ export const isTextProtocolRoute = (url: string | undefined) => url !== undefine
 const SEND: readonly [string, string] = ["POST", "/api/envios"], VIEW: readonly [string, string] = ["GET", "/api/envios"];
 // Envíos por Entregar and Entregar Envío, and what the document calls PuedeEntregar, by the paths that ask for the same.
 const PENDING: readonly [string, string] = ["GET", "/api/envios/recibos"], PAY: readonly [string, string] = ["POST", "/api/envios/x/pagar"];
+// Caja de Remesas (0.15), by the paths of the web that do the same. Its state is read from the snapshot.
+const CASH_VIEW: readonly [string, string] = ["GET", "/api/envios/snapshot"], CASH_OPEN: readonly [string, string] = ["POST", "/api/envios/cajas/abrir"];
+const CASH_CLOSE: readonly [string, string] = ["POST", "/api/envios/cajas/x/cerrar"], CASH_ADD: readonly [string, string] = ["POST", "/api/envios/cajas/x/entregas"];
 /** The check of each petition that needs more than a session: the equivalent path and the permission by its own name. */
 const ACCESS: Record<Exclude<ProtocolCommand, "login" | "logout" | "currencies">, readonly [readonly [string, string], Parameters<typeof requireRemittancePermission>[1]]> = {
   clients: [SEND, "remittances.create"], client: [SEND, "remittances.create"], quote: [SEND, "remittances.create"], send: [SEND, "remittances.create"],
@@ -74,11 +79,16 @@ const ACCESS: Record<Exclude<ProtocolCommand, "login" | "logout" | "currencies">
   // gives them to whoever quotes, and also to a supervisor (commissions.view), who cannot quote: here, as in Cotizar,
   // only whoever quotes gets them.
   fees: [SEND, "remittances.create"],
+  // The box of the user himself. Giving cash to an open box asks for the permission of opening it, as in the web.
+  cash: [CASH_VIEW, "remittances.cash.view"], cashopen: [CASH_OPEN, "remittances.cash.open"],
+  cashclose: [CASH_CLOSE, "remittances.cash.close"], cashadd: [CASH_ADD, "remittances.cash.open"],
 };
 // Listado de Monedas is for whoever may send, see sends or deliver: the names of the currencies of a record.
 const CURRENCY_ACCESS = [[SEND, "remittances.create"], [VIEW, "remittances.view"], [PENDING, "remittances.receipts"]] as const;
 const METHODS = { cash: "1", card: "2", transfer: "3", deposit: "4" } as const;
 const STATUS = { pending: "0", paid: "1", cancelled: "2" } as const;
+// idEstadoCaja: how the box of a user stands in one currency (remittanceCashStanding).
+const CASH_STATES: Record<CashStanding, string> = { none: "0", open: "1", closedToday: "2", previousOpen: "3" };
 // The names the central gives the currencies (collector-assignments.ts), for Listado de Monedas.
 const CURRENCY_NAMES: Record<Currency, string> = { DOP: "Peso Dominicano", USD: "Dólar Americano", EUR: "Euro" };
 // Since 0.11 the idMoneda of the protocol is a number, as in LSAN, where 1 is the peso; the code still comes in. Never
@@ -102,6 +112,24 @@ function feesRecord(state: State) {
   const policy = getCommissionPolicy(state);
   return record(percentText(policy.transactionCommissionBps), percentText(policy.deliveryCommissionBps ?? 0), percentText(policy.creditCardCommissionBps ?? 0));
 }
+/**
+ * The box of a user in one currency, as Estado de la Caja gives it:
+ * idMoneda;idEstadoCaja;Fecha;MontoApertura;Saldo;MontoContado;MontoDescargo;MontoAperturaFijo;PuedeAbrir;PuedeCerrar.
+ * Every datum means one thing and is empty when it does not apply to that state. The Fecha is the day of the box of
+ * the record: with no box it is today, the day of the one that would be opened. The petitions that write send it back.
+ */
+function cashRecord(state: State, actor: User, currency: Currency, now: Date) {
+  const { standing, cash, fixedOpening } = remittanceCashStanding(state, actor, currency, now);
+  const balance = cash ? cashBalance(state, cash) : undefined, open = standing === "open" || standing === "previousOpen", closed = standing === "closedToday";
+  const may = (permission: Parameters<typeof requireRemittancePermission>[1]) => hasRemittancePermission(actor, permission) ? "1" : "0";
+  return record(CURRENCY_IDS[currency], CASH_STATES[standing], (cash ? cash.date : businessDate(now)).replace(/-/g, ""), cash ? moneyText(cash.openingAmount) : "",
+    open && balance ? moneyText(balance.expected) : "", closed && cash ? moneyText(cash.countedAmount ?? 0) : "", closed && balance ? moneyText(balance.discharged) : "",
+    fixedOpening === undefined ? "" : moneyText(fixedOpening), may("remittances.cash.open"), may("remittances.cash.close"));
+}
+/** The box is not as the petition needs it: the Dato is its idEstadoCaja of now, and the application asks for Estado de la Caja. */
+const cashStateError = (state: State, actor: User, currency: Currency, now: Date) =>
+  new ProtocolError("ECI", undefined, CASH_STATES[remittanceCashStanding(state, actor, currency, now).standing]);
+const domainCode = (error: unknown) => error instanceof DomainError ? error.code : "";
 const CLIENT_ERRORS: Record<string, string> = { CLIENT_NOT_FOUND: "CNE", CLIENT_INACTIVE: "CIN", FORBIDDEN: "CFR" };
 
 const currencyOf = (name: string, value: string): Currency => {
@@ -112,6 +140,11 @@ const currencyOf = (name: string, value: string): Currency => {
 const idOf = (name: string, value: string) => {
   if (value === "") throw missing(name);
   if (!boundedId.safeParse(value).success) throw invalid(name);
+  return value;
+};
+/** The idOperacion the application invents for a petition that writes. */
+const operationOf = (value: string) => {
+  if (!/^[A-Za-z0-9-]{8,64}$/.test(value)) throw value === "" ? missing("idOperacion") : invalid("idOperacion");
   return value;
 };
 /** An amount written as 1500.00, in cents. */
@@ -511,6 +544,112 @@ export async function registerTextProtocol(app: FastifyInstance, deps: TextProto
     });
   }
 
+  /** Estado de la Caja: the box of the user in each currency of the central, in its order. */
+  function cashList(state: State, actor: User, parts: string[], now: Date) {
+    namedParameters("cash", parts);
+    return okLine(now, currencies.map((currency) => cashRecord(state, actor, currency, now)).join("!"));
+  }
+
+  /**
+   * What Abrir Caja, Cerrar Caja and Entrega a Caja share, in the order of send and pay: session, account and permission
+   * (by the path of the web that does the same, and by name), the idOperacion, the function of the web and its trace.
+   * The same petition again answers the record of that currency as it stands then, and nothing is done twice.
+   */
+  function cashChange(command: "cashopen" | "cashclose" | "cashadd", claims: Claims, parts: string[], idOperacion: string, currency: Currency, now: Date,
+    change: (state: State, actor: User) => { id: string }) {
+    // Everything but the session, with the name of the petition in front and the currency by its code, as in a send:
+    // 2 or USD is the same petition.
+    const names = PROTOCOL_PARAMETERS[command];
+    const fingerprint = createHash("sha256").update([command, ...parts.slice(1).map((value, index) => names[index + 1] === "idMoneda" ? currency : value)].join("|")).digest("hex");
+    const [path, permission] = ACCESS[command];
+    return deps.store.transaction((state) => {
+      assertAuthSession(state, claims, claims.sid);
+      const actor = currentAccessUser(state, claims);
+      authorizeRequest(actor, ...path);
+      requireRemittancePermission(actor, permission);
+      // The operations of the box have their own row, apart from the ones of the sends: an idOperacion spent here is
+      // never answered in Registrar Envío as a send that was already registered.
+      const scope = `${TEXT_PROTOCOL_CHANNEL}:${actor.id}:cash:${idOperacion}`;
+      const existing = state.idempotency.find((row) => row.id === scope);
+      if (existing) {
+        if (existing.fingerprint !== fingerprint) throw new ProtocolError("OPD", "Ese idOperacion ya se usó en otra operación de la caja");
+        return okLine(now, cashRecord(state, actor, currency, now));
+      }
+      const checkCatalogChanges = guardCatalogChanges(state, actor, path[1]);
+      const changed = change(state, actor);
+      checkCatalogChanges();
+      recordMutationTrace(state, actor, `/cyp_${command}`, {}, changed, now);
+      state.idempotency.push({ id: scope, fingerprint, response: { protocol: TEXT_PROTOCOL_CHANNEL, cash: currency, cashId: changed.id }, createdAt: now.toISOString() });
+      return okLine(now, cashRecord(state, actor, currency, now));
+    });
+  }
+
+  /** The Fecha of the box a petition names, as YYYY-MM-DD. */
+  const cashDateOf = (value: string) => {
+    const date = parseDate(value);
+    if (!date) throw value === "" ? missing("Fecha") : invalid("Fecha");
+    return date;
+  };
+
+  /** Abrir Caja: the box of today of the user himself. A box that is not «sin abrir», or another day, is ECI with its state. */
+  async function cashOpen(claims: Claims, parts: string[], now: Date) {
+    const input = namedParameters("cashopen", parts), idOperacion = operationOf(input.idOperacion);
+    const openingAmount = amountOf("MontoApertura", input.MontoApertura), currency = currencyOf("idMoneda", input.idMoneda), date = cashDateOf(input.Fecha);
+    return cashChange("cashopen", claims, parts, idOperacion, currency, now, (state, actor) => {
+      // A petition kept from another day opens nothing: only the box of today is opened.
+      if (date !== businessDate(now)) throw cashStateError(state, actor, currency, now);
+      try { return openRemittanceCash(state, actor, { operatorId: actor.id, currency, openingAmount }, deps.systemOperators, now); }
+      catch (error) {
+        const code = domainCode(error);
+        if (code === "CASH_EXISTS" || code === "PREVIOUS_CASH_OPEN") throw cashStateError(state, actor, currency, now);
+        if (code === "OPENING_FIXED") {
+          // What the opening has to bring is the close of the box before, less what was discharged.
+          const fixed = moneyText(remittanceCashStanding(state, actor, currency, now).fixedOpening ?? 0);
+          throw new ProtocolError("MNC", `El monto de apertura tiene que ser ${fixed}: es lo que quedó al cerrar su caja anterior. No se abrió la caja`, fixed);
+        }
+        throw error;
+      }
+    });
+  }
+
+  /** Cerrar Caja: the box the petition names by its Fecha, never another one. The count has to be the balance. */
+  async function cashClose(claims: Claims, parts: string[], now: Date) {
+    const input = namedParameters("cashclose", parts), idOperacion = operationOf(input.idOperacion);
+    const counted = amountOf("MontoContado", input.MontoContado), discharged = amountOf("MontoDescargo", input.MontoDescargo);
+    const currency = currencyOf("idMoneda", input.idMoneda), date = cashDateOf(input.Fecha);
+    return cashChange("cashclose", claims, parts, idOperacion, currency, now, (state, actor) => {
+      // No box of that Fecha, or one that is already closed: the same for the application, which asks how the box stands.
+      const cash = state.remittances.cashSessions.find((row) => row.operatorId === actor.id && row.currency === currency && row.date === date);
+      if (!cash) throw cashStateError(state, actor, currency, now);
+      try { return closeRemittanceCash(state, actor, cash.id, counted, now, discharged); }
+      catch (error) {
+        const code = domainCode(error);
+        if (code === "CASH_CLOSED") throw cashStateError(state, actor, currency, now);
+        if (code === "CASH_UNBALANCED") throw new ProtocolError("MNC", "Lo contado no es el Saldo de la caja. No se cerró la caja", moneyText(cashBalance(state, cash).expected));
+        if (code === "DISCHARGE_TOO_HIGH") throw invalid("MontoDescargo", "El MontoDescargo no puede pasar del MontoContado");
+        throw error;
+      }
+    });
+  }
+
+  /** Entrega a Caja: cash given to the box of today of the user himself, open. */
+  async function cashAdd(claims: Claims, parts: string[], now: Date) {
+    const input = namedParameters("cashadd", parts), idOperacion = operationOf(input.idOperacion);
+    const amount = sentAmountOf(input.Monto), note = textOf("Nota", input.Nota, 500), currency = currencyOf("idMoneda", input.idMoneda), date = cashDateOf(input.Fecha);
+    return cashChange("cashadd", claims, parts, idOperacion, currency, now, (state, actor) => {
+      // Only the box of the Fecha the petition names, and only while it is the open box of today: a petition kept from
+      // another day gives no cash to the box of today.
+      const { standing, cash } = remittanceCashStanding(state, actor, currency, now);
+      if (standing !== "open" || !cash || cash.date !== date) throw cashStateError(state, actor, currency, now);
+      try { return addRemittanceCash(state, actor, cash.id, { amount, ...(note ? { note } : {}) }, now); }
+      catch (error) {
+        const code = domainCode(error);
+        if (code === "CASH_CLOSED" || code === "CASH_NOT_OPEN") throw cashStateError(state, actor, currency, now);
+        throw error;
+      }
+    });
+  }
+
   async function answer(command: string, request: FastifyRequest, now: Date) {
     if (!(PROTOCOL_COMMANDS as readonly string[]).includes(command)) throw new ProtocolError("PNE");
     const name = command as ProtocolCommand;
@@ -530,6 +669,9 @@ export async function registerTextProtocol(app: FastifyInstance, deps: TextProto
     requireRemittancePermission(actor, permission);
     if (name === "send") return send(claims, parts, now);
     if (name === "pay") return pay(claims, parts, now);
+    if (name === "cashopen") return cashOpen(claims, parts, now);
+    if (name === "cashclose") return cashClose(claims, parts, now);
+    if (name === "cashadd") return cashAdd(claims, parts, now);
     const state = await deps.store.read();
     if (name === "clients") return clients(state, actor, parts, now);
     if (name === "client") return client(state, actor, parts, now);
@@ -537,6 +679,7 @@ export async function registerTextProtocol(app: FastifyInstance, deps: TextProto
     if (name === "pend") return pending(state, actor, parts, now);
     if (name === "rates") return rates(state, parts, now);
     if (name === "fees") return fees(state, parts, now);
+    if (name === "cash") return cashList(state, actor, parts, now);
     if (name === "recs") return receipts(state, actor, parts, now);
     throw new ProtocolError("PNE");
   }
