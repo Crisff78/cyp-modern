@@ -1,7 +1,7 @@
 Protocolo de Intercambio de Datos (CyP)
 
- Versión: 0.14
-   Fecha: 27/11/2026
+ Versión: 0.15
+   Fecha: 01/12/2026
 
 
  Aquí le explicamos cómo su aplicación móvil le va a pedir datos a la
@@ -31,8 +31,9 @@ Cómo se hace un envío, paso a paso
  4- Registrar Envío: se mandan los dos clientes, lo cotizado y la forma de
     pago, junto con un idOperacion que inventa su aplicación para que el
     envío no se registre dos veces. Para registrar, el usuario tiene que
-    tener abierta su Caja de Remesas en la central. La central registra el
-    envío y devuelve su número y el del recibo.
+    tener abierta su Caja de Remesas. (NUEVO) La caja se puede ver y abrir
+    desde la aplicación (7). La central registra el envío y devuelve su
+    número y el del recibo.
  5- Listado de Recibos: para ver los envíos que ya están registrados.
  6- Cerrar Sesión: cuando el usuario termina.
 
@@ -52,7 +53,8 @@ Cómo se entrega un envío, paso a paso
     entregar, junto con un idOperacion que inventa su aplicación para que
     el envío no se entregue dos veces. Para entregar, el usuario tiene que
     tener abierta su Caja de Remesas en la moneda que recibe el
-    destinatario, con dinero suficiente.
+    destinatario, con dinero suficiente. (NUEVO) Desde la aplicación se
+    puede abrir esa caja y entregarle efectivo (7).
  5- Solo cuando la central responde OK se le da el dinero al destinatario.
 
 
@@ -90,8 +92,9 @@ Palabras que usamos
                     caja donde la central lleva el dinero de los envíos de
                     cada usuario. Hay una por usuario, por día y por
                     moneda. La abre el Administrador en la central (un
-                    Cajero puede abrir la suya). Desde la aplicación no se
-                    abre.
+                    Cajero puede abrir la suya). (NUEVO) El usuario
+                    también la puede abrir y cerrar desde la aplicación
+                    (7).
 
  Ruta -> Grupo de clientes que la central le tiene asignado a un Cobrador.
 
@@ -154,7 +157,8 @@ seguridad se encarga el HTTPS (la dirección empieza por https://).
  - Va siempre el último, después de todos los datos que mande. En Registrar
    Envío va después de los 16 datos: es el dato 17 ((NUEVO) o el 20, si
    manda los 19 de un pago con tarjeta). En Entregar Envío va después de
-   los 4: es el dato 5.
+   los 4: es el dato 5. (NUEVO) En Abrir Caja, Cerrar Caja y Entrega a
+   Caja va después de sus 5, 6 y 6 datos.
  - Un importe nunca se confunde con él, porque la central solo aparta
    VersionApp cuando la petición ya trae todos sus datos obligatorios. En
    Cotizar Envío, 100.00 al final es el Monto.
@@ -275,7 +279,8 @@ línea y sin salto de línea al final. Hay dos formas:
    o no llega ninguna respuesta (le aconsejamos esperar unos 30 segundos),
    es un fallo de comunicación. La petición se puede repetir. En Registrar
    Envío y en Entregar Envío hay que repetirla con el MISMO idOperacion
-   (se explica en 3.2 y en 5.2).
+   (se explica en 3.2 y en 5.2). (NUEVO) Lo mismo en Abrir Caja, Cerrar
+   Caja y Entrega a Caja (7).
  - La excepción es el código HTTP 400: quiere decir que la
    dirección está mal escrita (vea el apartado 3). Repetirla igual no
    sirve: hay que corregirla.
@@ -424,8 +429,15 @@ Lo nuevo de esta versión
    Por_RecargoTarjeta, RecargoTarjeta y TotalConTarjeta (3.1).
  - Una petición nueva, Porcentajes (fees), para pedir otra vez los
    porcentajes (6.3).
- - Pagar con Tarjeta ya no está en "No incluido en esta versión".
- - En las preguntas del final cambian la 1 y la 6.
+ - Una sección nueva, la 7, con cuatro peticiones para la Caja de Remesas
+   del usuario: ver cómo está (cash), abrirla (cashopen), cerrarla
+   (cashclose) y entregarle efectivo (cashadd). Estas no nos las pidió:
+   las adelantamos para que no tenga que esperar por ellas. Si las
+   necesita de otra forma, díganos (punto 13 del final).
+ - Pagar con Tarjeta y abrir y cerrar la Caja de Remesas ya no están en
+   "No incluido en esta versión".
+ - En las preguntas del final cambian la 1 y la 6, y hay un punto nuevo,
+   el 13.
 
  Lo demás sigue igual que en la 0.12: las peticiones de antes son las
 mismas, y Registrar Envío sigue aceptando sus 16 datos de siempre (los 19
@@ -479,6 +491,15 @@ Funcionalidades
 6.1- Listado de Monedas (currencies)
 6.2- Tasas Vigentes (rates)
 6.3- Porcentajes (fees) (NUEVO)
+
+
+7- Caja de Remesas (NUEVO)
+--------------------------
+
+7.1- Estado de la Caja (cash)
+7.2- Abrir Caja (cashopen)
+7.3- Cerrar Caja (cashclose)
+7.4- Entrega a Caja (cashadd)
 
 
 
@@ -1178,8 +1199,8 @@ Funcionalidades
  1- Para registrar, el usuario tiene que tener abierta su Caja de Remesas
     de ese día (el día de República Dominicana), en la moneda de origen
     (ver "Palabras que usamos"). Si no la tiene, la respuesta es ER con CNA
-    y su aplicación le avisa de que hay que abrirla en la central (la abre
-    el Administrador; un Cajero puede abrir la suya).
+    y su aplicación le avisa de que hay que abrirla. (NUEVO) Se abre desde
+    la aplicación con Abrir Caja (7.2), o en la central.
  2- Los dos clientes tienen que estar ya registrados en la central. Crear
     (registrar) un cliente nuevo desde la aplicación no entra en esta
     versión.
@@ -1580,8 +1601,8 @@ Funcionalidades
     de ese día en la moneda que RECIBE el destinatario (idMonedaDestino),
     y con dinero suficiente. Ojo: no es la misma caja de Registrar Envío.
     Un envío de USD a DOP se registra con la caja de USD y se entrega con
-    la caja de DOP. La caja se abre, y se le pone dinero, en la central:
-    desde la aplicación no se puede.
+    la caja de DOP. (NUEVO) La caja se abre con Abrir Caja (7.2) y se le
+    pone dinero con Entrega a Caja (7.4), o en la central.
  3- ENP con el Dato 1 quiere decir que el envío ya está entregado. Si su
     aplicación repite siempre con el MISMO idOperacion, ENP solo le llega
     cuando el envío lo entregó otra operación (por ejemplo, otro usuario):
@@ -1793,6 +1814,309 @@ Funcionalidades
 
 
 
+7- Caja de Remesas (NUEVO)
+==========================
+
+ (NUEVO: toda esta sección es nueva. Estas peticiones las adelantamos
+ nosotros, sin que usted las pidiera. Si las necesita de otra forma,
+ díganos y las cambiamos: vea el punto 13 del final.)
+
+ Para registrar un envío o para entregarlo, el usuario necesita abierta su
+ Caja de Remesas de ese día (vea "Palabras que usamos"). Con estas cuatro
+ peticiones la aplicación puede ver cómo está la caja, abrirla, entregarle
+ efectivo y cerrarla, sin pasar por la central.
+
+ Las cajas son las del propio usuario: una por moneda. Desde la aplicación
+ no se abre ni se cierra la caja de otro usuario.
+
+ Las tres peticiones que cambian la caja (Abrir Caja, Cerrar Caja y
+ Entrega a Caja) llevan un idOperacion, igual que Registrar Envío:
+
+   a- Su aplicación inventa un idOperacion nuevo para cada operación y lo
+      manda como segundo dato (entre 8 y 64 caracteres: letras sin acento,
+      números y guiones).
+   b- Si no llega respuesta, repita la petición IGUAL, con el MISMO
+      idOperacion. La central no hace la operación dos veces: responde OK
+      con la caja como está en ese momento. OJO: en una repetición, OK
+      quiere decir que esa operación ya se hizo una vez; mire siempre el
+      idEstadoCaja de la respuesta.
+   c- Si llega el mismo idOperacion con otros datos, responde ER con OPD.
+   d- Cuando una operación terminó (con OK o con ER), la siguiente lleva
+      un idOperacion nuevo.
+
+ Las tres llevan SIEMPRE todos sus datos (también los que pueden ir
+ vacíos) y terminan con la caja sobre la que trabajan: su idMoneda y su
+ Fecha, que son los del registro de Estado de la Caja. Así, una petición
+ que llega tarde (por ejemplo, al día siguiente) nunca trabaja sobre la
+ caja de otro día. VersionApp, si la manda, va después del último.
+
+
+7.1- Estado de la Caja
+----------------------
+
+ Para qué sirve: dice cómo está hoy la Caja de Remesas del usuario en cada
+ moneda, para saber si puede registrar y entregar, y qué le falta.
+
+ Pet: /cyp_cash?idSesion
+
+ Res: OK|FechayHora|Cajas
+      ER|FechayHora|Código|Mensaje|Dato
+
+ Qué devuelve:
+
+ Cajas: Caja1!Caja2!...!CajaN  (una por cada moneda del Listado de
+        Monedas, en el mismo orden)
+
+ CajaX: idMoneda;idEstadoCaja;Fecha;MontoApertura;Saldo;MontoContado;
+        MontoDescargo;MontoAperturaFijo;PuedeAbrir;PuedeCerrar
+
+ Cada dato quiere decir una sola cosa. Cuando no aplica al estado de la
+ caja, viene vacío.
+
+ idMoneda: El número de la moneda.
+
+ idEstadoCaja: 0 - Sin abrir hoy. Se puede abrir (Abrir Caja).
+               1 - Abierta hoy. Se puede registrar y entregar en esa
+                   moneda.
+               2 - Cerrada hoy. Hoy ya no se puede abrir otra en esa
+                   moneda.
+               3 - Quedó abierta de un día anterior. Hay que cerrarla
+                   (Cerrar Caja, con su Fecha) antes de abrir la de hoy.
+               Si algún día llega otro valor, trátelo como "no se puede
+               usar".
+
+ Fecha: El día de la caja de este registro (YYYYMMDD). Con el estado 3 es
+        un día anterior. Con el estado 0 es el día de hoy en la central: el
+        de la caja que se abriría. Es la Fecha que se manda en Abrir Caja,
+        Cerrar Caja y Entrega a Caja.
+
+ MontoApertura: El efectivo con que se abrió esa caja. Viene con los
+                estados 1, 2 y 3.
+
+ Saldo: El efectivo que tiene que haber en la caja ahora: la apertura, más
+        lo que entró (envíos cobrados en efectivo y entregas a caja), menos
+        lo que salió (envíos entregados, devoluciones y retiros hechos en
+        la central). Viene con los estados 1 y 3.
+
+ MontoContado: Lo que se contó al cerrarla. Viene con el estado 2.
+
+ MontoDescargo: Lo que se descargó al cerrarla (vea Cerrar Caja). Viene con
+                el estado 2.
+
+ MontoAperturaFijo: Viene con el estado 0. Es el monto con que hay que
+                    abrir la caja: lo que quedó al cerrar la caja anterior
+                    de esa moneda (lo contado menos lo descargado). Puede
+                    ser 0.00
+                    Si viene vacío, la caja se abre con cualquier monto
+                    (pasa con la primera caja del usuario en esa moneda).
+
+ PuedeAbrir: 1 - El usuario tiene permiso para abrir su caja y para
+                 entregarle efectivo.
+             0 - No lo tiene (por ejemplo, un Cobrador: su caja se la
+                 abren en la central). Si lo intenta, la central responde
+                 ER con SPE.
+
+ PuedeCerrar: 1 - El usuario tiene permiso para cerrar su caja.
+              0 - No lo tiene. Si lo intenta, la central responde ER con
+                  SPE.
+
+ Errores propios: ninguno.
+
+ Ejemplo:
+
+ Pet: /cyp_cash?idSesion
+
+ Res: OK|20261201090000|1;0;20261201;;;;;1000.00;1;1!2;1;20261201;0.00;355.00;;;;1;1!3;3;20261130;200.00;200.00;;;;1;1
+
+ (En pesos no hay caja abierta hoy, y hay que abrirla con 1000.00. La de
+ dólares está abierta hoy y tiene 355.00. La de euros quedó abierta ayer,
+ con 200.00: hay que cerrarla.)
+
+
+7.2- Abrir Caja
+---------------
+
+ Para qué sirve: abre la Caja de Remesas de hoy del usuario en una moneda.
+
+ Pet: /cyp_cashopen?idSesion|idOperacion|MontoApertura|idMoneda|Fecha
+      (como la manda su aplicación:
+      /cyp_cashopen?p=idSesion|idOperacion|MontoApertura|idMoneda|Fecha|3.0)
+
+ Res: OK|FechayHora|Caja
+      ER|FechayHora|Código|Mensaje|Dato
+
+ Qué se manda (SIEMPRE los 5 datos, 4 pipes):
+
+ idOperacion: Vea el principio de esta sección.
+
+ MontoApertura: El efectivo con que el usuario empieza el día en esa
+                moneda. Puede ser 0.00
+                Si Estado de la Caja trae un MontoAperturaFijo, tiene que
+                ser ese mismo monto.
+
+ idMoneda: La moneda de la caja.
+
+ Fecha: La del registro de Estado de la Caja para esa moneda (con el
+        estado 0, el día de hoy). Solo se abre la caja de hoy.
+
+ Qué devuelve:
+
+ Caja: El registro de esa moneda, como en Estado de la Caja, con el
+       idEstadoCaja en 1.
+
+ Errores propios:
+
+ ECI - Estado de la Caja Incorrecto: la caja de esa moneda no está sin
+       abrir. El Dato es su idEstadoCaja: 1 (ya está abierta hoy), 2 (ya
+       se cerró hoy) o 3 (quedó abierta una de un día anterior: ciérrela
+       primero). También si la Fecha no es la de hoy: el Dato es el
+       idEstadoCaja de esa moneda ahora.
+ MNC - Monto No Coincide: el MontoApertura no es el fijo. El Dato es el
+       monto con que hay que abrir. No se abrió la caja.
+ OPD - Ese idOperacion ya se usó con otros datos.
+ SPE - El usuario no tiene permiso para abrir su caja (PuedeAbrir 0).
+
+ A tener en cuenta:
+
+ 1- Con ECI y el Dato 1 la caja ya está abierta, pero no la abrió esta
+    petición: pida Estado de la Caja para ver con qué monto se abrió.
+ 2- Una caja que se cerró hoy no se vuelve a abrir hoy.
+
+ Ejemplo:
+
+ Pet: /cyp_cashopen?idSesion|c2a4e6f8-1b3d-4f5a-9c7e-0d2f4a6b8c1e|1000.00|1|20261201
+
+ Res: OK|20261201090500|1;1;20261201;1000.00;1000.00;;;;1;1
+
+
+7.3- Cerrar Caja
+----------------
+
+ Para qué sirve: cierra una Caja de Remesas del usuario, después de contar
+ el efectivo. Sirve para la de hoy (estado 1) y para una que quedó abierta
+ de un día anterior (estado 3).
+
+ Pet: /cyp_cashclose?idSesion|idOperacion|MontoContado|MontoDescargo|idMoneda|Fecha
+
+ Res: OK|FechayHora|Caja
+      ER|FechayHora|Código|Mensaje|Dato
+
+ Qué se manda (SIEMPRE los 6 datos, 5 pipes):
+
+ idOperacion: Vea el principio de esta sección.
+
+ MontoContado: El efectivo que el usuario contó en la caja. Tiene que ser
+               exactamente el Saldo.
+
+ MontoDescargo: El efectivo que el usuario entrega al cerrar y que no pasa
+                a su caja siguiente. Si no entrega nada va 0.00 (no va
+                vacío). No puede pasar del MontoContado.
+
+ idMoneda: La moneda de la caja.
+
+ Fecha: La Fecha de la caja que se cierra, la que trae Estado de la Caja
+        (YYYYMMDD). Así la petición no cierra nunca otra caja que la que
+        nombra.
+
+ Qué devuelve:
+
+ Caja: El registro de esa moneda como queda después del cierre:
+       - si cerró la caja de hoy, viene con el idEstadoCaja en 2, lo
+         contado y lo descargado;
+       - si cerró una de un día anterior, viene con el idEstadoCaja en 0 y
+         el MontoAperturaFijo con que hay que abrir la de hoy.
+
+ Errores propios:
+
+ ECI - El usuario no tiene abierta una caja de esa Fecha en esa moneda: no
+       la hay, o ya la cerró otra operación. El Dato es el idEstadoCaja de
+       esa moneda AHORA, no el de la caja que nombró. Por ejemplo: si
+       nombra la caja de ayer, que ya está cerrada, y la de hoy está
+       abierta, el Dato es 1.
+ PIN - Con el Dato MontoDescargo: el descargo pasa de lo contado.
+ MNC - Monto No Coincide: el MontoContado no es el Saldo. El Dato es el
+       Saldo. No se cerró la caja.
+ OPD - Ese idOperacion ya se usó con otros datos.
+ SPE - El usuario no tiene permiso para cerrar su caja (PuedeCerrar 0).
+
+ A tener en cuenta:
+
+ 1- OJO: una caja cerrada hoy no se vuelve a abrir hoy. Sin ella, el
+    usuario no puede registrar ni entregar en esa moneda hasta el día
+    siguiente. Pida confirmación en pantalla antes de mandar el cierre.
+ 2- Le aconsejamos que el usuario escriba lo que contó, en vez de que la
+    aplicación copie el Saldo: el cierre sirve para comprobar que el
+    efectivo está completo.
+ 3- Lo que pasa a la caja siguiente de esa moneda es el MontoContado menos
+    el MontoDescargo: con ese monto habrá que abrirla.
+ 4- En la central de pruebas, el Administrador puede reabrir una caja
+    cerrada hoy, pero solo si se cerró con MontoDescargo 0.00. Para probar
+    el cierre, hágalo al final y con 0.00
+ 5- Un Cobrador puede cerrar su caja aunque no pueda abrirla.
+
+ Ejemplo (se cierra la caja de euros que quedó abierta ayer, con 200.00
+ contados y 50.00 de descargo):
+
+ Pet: /cyp_cashclose?idSesion|7d9f1b3c-5e7a-4c2d-8b0f-1a3c5e7f9b2d|200.00|50.00|3|20261130
+
+ Res: OK|20261201091000|3;0;20261201;;;;;150.00;1;1
+
+
+7.4- Entrega a Caja
+-------------------
+
+ Para qué sirve: anota efectivo que se le entrega a la caja abierta de hoy
+ del usuario, después de abrirla (por ejemplo, para que tenga con qué
+ entregar envíos). Es la forma de ponerle dinero a una caja cuyo monto de
+ apertura es fijo.
+
+ Pet: /cyp_cashadd?idSesion|idOperacion|Monto|Nota|idMoneda|Fecha
+
+ Res: OK|FechayHora|Caja
+      ER|FechayHora|Código|Mensaje|Dato
+
+ Qué se manda (SIEMPRE los 6 datos, 5 pipes; la Nota puede ir vacía):
+
+ idOperacion: Vea el principio de esta sección.
+
+ Monto: El efectivo que se entrega a la caja. Tiene que ser más de 0.00
+
+ Nota: Texto libre (hasta 500 caracteres), por ejemplo quién entregó el
+       dinero. Puede ir vacía.
+
+ idMoneda: La moneda de la caja.
+
+ Fecha: La del registro de Estado de la Caja para esa moneda. Tiene que
+        ser la de la caja abierta de hoy.
+
+ Qué devuelve:
+
+ Caja: El registro de esa moneda, con el Saldo nuevo.
+
+ Errores propios:
+
+ ECI - La caja de esa moneda y esa Fecha no es la que está abierta hoy. El
+       Dato es el idEstadoCaja de esa moneda ahora.
+ MIN - El Monto es 0.00
+ OPD - Ese idOperacion ya se usó con otros datos.
+ SPE - El usuario no tiene permiso (PuedeAbrir 0).
+
+ A tener en cuenta:
+
+ 1- Si no llega respuesta, repita siempre con el MISMO idOperacion: con
+    otro, el efectivo se anotaría dos veces.
+ 2- Una entrega a caja no se puede deshacer desde la aplicación, ni se
+    puede sacar efectivo de la caja sin cerrarla (vea "No incluido en esta
+    versión"). Pida confirmación en pantalla antes de mandarla.
+
+ Ejemplo:
+
+ Pet: /cyp_cashadd?idSesion|e4c6a8b0-2d4f-4a6c-8e0b-3c5d7f9a1b4e|6000.00|Fondo%20para%20entregas|1|20261201
+
+ Res: OK|20261201093000|1;1;20261201;1000.00;7000.00;;;;1;1
+
+
+
 Errores
 =======
 
@@ -1809,8 +2133,9 @@ Errores
    estaba registrado. En las entregas: ENE y MNC traen el
    NumEnvio; ENP, el idEstado del envío (1 o 2); CNA y CSF, el idMoneda
    de la caja (su número). En Tasas Vigentes, TNE trae el
-   idMoneda tal como se mandó. En los demás
-   viene vacío.
+   idMoneda tal como se mandó. (NUEVO) En la Caja de Remesas: ECI trae el
+   idEstadoCaja de esa moneda, y MNC el monto que la central espera. En
+   los demás viene vacío.
  - En cada petición pusimos sus errores propios. Además, PIN, DML, PNE, EIC
    y ORC pueden venir en cualquier petición; SNE y SNA en todas las que
    llevan idSesion; y SPE y CBI en todas esas menos Cerrar Sesión.
@@ -1886,6 +2211,18 @@ Errores
  CSF - Caja Sin Fondos: la Caja de Remesas del usuario no tiene dinero
        suficiente para esa entrega.
 
+ De la Caja de Remesas (NUEVO):
+
+ ECI - Estado de la Caja Incorrecto: la caja no está en el estado que
+       necesita la petición (por ejemplo, abrir una que ya está abierta, o
+       nombrar la caja de otro día). El Dato es el idEstadoCaja de esa
+       moneda ahora (0, 1, 2 o 3). Pida Estado de la Caja.
+ MNC - Monto No Coincide: el MontoApertura no es el fijo, o el
+       MontoContado no es el Saldo. El Dato es el monto que la central
+       espera. No se abrió ni se cerró nada.
+ OPD - Ese idOperacion ya se usó en otra operación de la caja, con otros
+       datos. Aquí el Dato viene vacío.
+
  De los recibos:
 
  RNE - Recibo No Encontrado (ningún recibo que mostrar en el listado, o
@@ -1904,7 +2241,8 @@ la central:
  - Ver los envíos que el usuario ya entregó.
  - Cancelar un envío.
  - Crear (registrar) un cliente nuevo.
- - Abrir y cerrar la Caja de Remesas.
+ - Sacar efectivo de la Caja de Remesas sin cerrarla, y ver sus
+   movimientos.
 
  Si necesita alguna de estas cosas, díganos y la agregamos en la próxima
 versión.
@@ -1915,11 +2253,11 @@ Distinto de LSAN, y lo que quisiéramos que nos confirme
 =======================================================
 
  Lo que está escrito en este documento ya está programado y queda firme,
-salvo estos 12 puntos (diez sobre el formato y dos sobre el contenido). Son
+salvo estos 13 puntos (diez sobre el formato y tres sobre el contenido). Son
 los que hicimos distinto de LSAN o donde no estamos seguros de cómo trabaja
-usted. Hoy la central funciona como dice el documento también en estos 12.
+usted. Hoy la central funciona como dice el documento también en estos 13.
 
- Por favor, contéstenos los 12 por su número, aunque sea con un "sí". Si
+ Por favor, contéstenos los 13 por su número, aunque sea con un "sí". Si
 con sus respuestas cambia algo, lo cambiamos en la central y le mandamos
 una versión nueva de este documento.
 
@@ -1927,7 +2265,8 @@ una versión nueva de este documento.
 
  1- PlugIn y comandos: pusimos "cyp" y los comandos de este documento
     (login, logout, clients, client, quote, send, recs, pend, pay,
-    currencies, rates y, (NUEVO), fees). ¿Tiene usted alguna regla para
+    currencies, rates y, (NUEVO), fees, cash, cashopen, cashclose y
+    cashadd). ¿Tiene usted alguna regla para
     nombrarlos, o prefiere otros nombres? Si no, se quedan estos.
 
  2- Versión: su aplicación manda un número al final de la petición
@@ -1986,3 +2325,9 @@ una versión nueva de este documento.
 
  12- idOperacion: en LSAN no existe. ¿Puede su aplicación generarlo,
      guardarlo y repetirlo cuando no llegue la respuesta?
+
+ 13- (NUEVO) Caja de Remesas (sección 7): esas cuatro peticiones no nos
+     las pidió usted; las adelantamos. ¿Le sirven así? Si las quiere de
+     otra forma (otros nombres, otros datos u otro orden), díganos antes
+     de programarlas en su aplicación: mientras no las confirme, las
+     podemos cambiar.

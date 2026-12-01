@@ -1198,3 +1198,226 @@ test("0.14: Iniciar Sesión ends with the percentages of Porcentajes, empty exac
     assert.equal((await plain.get("fees", ok[2]))[2], ok[5]);
   } finally { await plain.app.close(); }
 });
+
+// Caja de Remesas (0.15). The boxes of other days are made in the state before the server starts, with the functions
+// that take the date: a petition always works with the day of today.
+const dayText = (date: Date) => businessDate(date).replace(/-/g, "");
+function cashFixture() {
+  const state = fixture(), now = new Date(), yesterday = new Date(now.getTime() - 86_400_000);
+  state.accounts.push(account("caja-2", "caja2@cyp.local", "cashier"));
+  // The Cajero de práctica: dollars open today (fixture); pesos closed yesterday with 1500.00 counted and 500.00
+  // discharged, so 1000.00 pass to the next opening; euros left open yesterday with 200.00.
+  const pesos = openRemittanceCash(state, admin, { operatorId: "demo-cashier", currency: "DOP", openingAmount: 150_000 }, operators, yesterday);
+  closeRemittanceCash(state, admin, pesos.id, 150_000, yesterday, 50_000);
+  openRemittanceCash(state, admin, { operatorId: "demo-cashier", currency: "EUR", openingAmount: 20_000 }, operators, yesterday);
+  // caja-2: pesos closed yesterday with nothing in them. For a Cajero that opening is fixed too, at 0.00.
+  const empty = openRemittanceCash(state, admin, { operatorId: "caja-2", currency: "DOP", openingAmount: 0 }, operators, yesterday);
+  closeRemittanceCash(state, admin, empty.id, 0, yesterday);
+  return { state, today: dayText(now), yesterday: dayText(yesterday) };
+}
+const cashRows = (parts: string[]) => { assert.equal(parts[0], "OK", parts.join("|")); return parts[2].split("!"); };
+const customCashier = (id: string, remittancePermissions: string[]) => ({ ...account(id, `${id}@cyp.local`, "cashier"), permissionMode: "custom" as const,
+  permissionIds: [1], permissionRevision: 1, remittancePermissions: remittancePermissions as never });
+
+test("0.15: Estado de la Caja, the four states of a box, each datum with one meaning, and the opening that is fixed", async () => {
+  const { state, today, yesterday } = cashFixture();
+  // An account that may change an opening of zero (a permission out of the ones of a Cajero, so with exceptions of
+  // role): for it, a close of 0.00 does not fix the next opening.
+  state.accounts.push({ ...customCashier("abre-libre", ["remittances.view", "remittances.cash.view", "remittances.cash.open", "remittances.cash.opening.edit"]), roleExceptions: true });
+  const before = new Date(Date.now() - 86_400_000);
+  const free = openRemittanceCash(state, admin, { operatorId: "abre-libre", currency: "DOP", openingAmount: 0 }, operators, before);
+  closeRemittanceCash(state, admin, free.id, 0, before);
+  const { app, post, get, login } = await open(state);
+  try {
+    const cashier = await login(DEMO_CASHIER_EMAIL), second = await login("caja2@cyp.local");
+    // One record per currency, in the order of the Listado de Monedas:
+    // idMoneda;idEstadoCaja;Fecha;MontoApertura;Saldo;MontoContado;MontoDescargo;MontoAperturaFijo;PuedeAbrir;PuedeCerrar.
+    // The Fecha is the day of the box of the record; with no box, today: the day of the one that would be opened.
+    const answer = await get("cash", cashier);
+    assert.equal(answer.length, 3);
+    assert.deepEqual(cashRows(answer), [`1;0;${today};;;;;1000.00;1;1`, `2;1;${today};0.00;0.00;;;;1;1`, `3;3;${yesterday};200.00;200.00;;;;1;1`]);
+    assert.deepEqual(cashRows(await post("cash", cashier)), cashRows(answer), "by POST, the same");
+    assert.deepEqual(cashRows(await get("cash", `p=${cashier}|3.0`)), cashRows(answer), "as the application calls");
+    // A close of 0.00 fixes the opening of a Cajero at 0.00 (not empty); with no box before, any amount is taken.
+    assert.deepEqual(cashRows(await get("cash", second)), [`1;0;${today};;;;;0.00;1;1`, `2;0;${today};;;;;;1;1`, `3;0;${today};;;;;;1;1`]);
+    assert.equal(cashRows(await get("cash", await login("abre-libre@cyp.local")))[0], `1;0;${today};;;;;;1;0`, "with the permission to change an opening of zero it is free");
+    // Whoever may not open or close is told so in each record: a Cobrador closes his box but does not open it.
+    assert.deepEqual(cashRows(await get("cash", await login("collector@cyp.local"))), [`1;0;${today};;;;;;0;1`, `2;1;${today};0.00;0.00;;;;0;1`, `3;0;${today};;;;;;0;1`]);
+    assert.deepEqual(cashRows(await get("cash", await login("supervisora@cyp.local"))), [`1;0;${today};;;;;;0;0`, `2;0;${today};;;;;;0;0`, `3;0;${today};;;;;;0;0`]);
+    er(await get("cash", await login("cliente@cyp.local")), "SPE");
+    er(await get("cash", `${cashier}|de más`), "PIN", "Parametros");
+    er(await get("cash", "esto-no-es-una-sesion"), "SNE");
+  } finally { await app.close(); }
+});
+
+test("0.15: Abrir Caja opens the box of today once, with the amount the central fixes, and says how a box stands when it cannot", async () => {
+  const { state, today, yesterday } = cashFixture();
+  const { app, store, post, get, login } = await open(state);
+  const openBody = (token: string, amount: string, currency: string, idOperacion: string = randomUUID(), date = today) => `${token}|${idOperacion}|${amount}|${currency}|${date}`;
+  const openings = async () => (await store.read()).remittances.events.filter((event) => event.type === "opened").length;
+  try {
+    const cashier = await login(DEMO_CASHIER_EMAIL), second = await login("caja2@cyp.local"), start = await openings();
+    // The amount is the one the central fixes: what was left at the close of the box before. The Dato says which.
+    const refused = randomUUID();
+    const fixed = await post("cashopen", openBody(second, "5.00", "1", refused));
+    er(fixed, "MNC", "0.00"); assert.match(fixed[3], /0\.00/);
+    er(await post("cashopen", openBody(cashier, "1500.00", "1")), "MNC", "1000.00");
+    // A box that is not «sin abrir»: ECI, and the Dato is how it stands (1 open today, 3 open from a day before).
+    er(await post("cashopen", openBody(cashier, "0.00", "2")), "ECI", "1");
+    er(await post("cashopen", openBody(cashier, "200.00", "3")), "ECI", "3");
+    // Only the box of today is opened: a petition kept from another day opens nothing.
+    er(await post("cashopen", openBody(second, "0.00", "1", randomUUID(), yesterday)), "ECI", "0");
+    assert.equal(await openings(), start, "a petition that is refused opens nothing");
+    // The opening: the record of that currency as it is left.
+    const idOperacion = randomUUID();
+    const opened = await post("cashopen", openBody(cashier, "1000.00", "1", idOperacion));
+    assert.equal(opened.length, 3); assert.deepEqual(cashRows(opened), [`1;1;${today};1000.00;1000.00;;;;1;1`]);
+    const after = await store.read(), box = after.remittances.cashSessions.find((cash) => cash.operatorId === "demo-cashier" && cash.currency === "DOP" && cash.status === "open")!;
+    assert.deepEqual([box.openedBy, box.openingAmount, Boolean(box.carriedFrom)], ["demo-cashier", 100_000, true]);
+    assert.ok(after.adminTools!.traces.some((trace) => trace.resource === "/cyp_cashopen" && trace.resourceId === box.id));
+    // The same petition again, because its answer was lost: the same answer and no other box, by POST or as the application calls.
+    assert.deepEqual((await post("cashopen", openBody(cashier, "1000.00", "1", idOperacion))).slice(2), opened.slice(2));
+    assert.deepEqual((await get("cashopen", `p=${openBody(cashier, "1000.00", "1", idOperacion)}|3.0`)).slice(2), opened.slice(2));
+    assert.deepEqual((await post("cashopen", openBody(cashier, "1000.00", "DOP", idOperacion))).slice(2), opened.slice(2), "the currency by its code is the same petition");
+    assert.equal(await openings(), start + 1);
+    // The same idOperacion with other data is not a repetition; another idOperacion finds the box already open.
+    er(await post("cashopen", openBody(cashier, "999.00", "1", idOperacion)), "OPD");
+    er(await post("cashopen", openBody(cashier, "1000.00", "1")), "ECI", "1");
+    // An idOperacion is used up only by an OK: the one of the attempt that was refused serves for the opening.
+    assert.deepEqual(cashRows(await post("cashopen", openBody(second, "0.00", "1", refused))), [`1;1;${today};0.00;0.00;;;;1;1`]);
+    // With no box before, any amount: and with the box open the send is registered and its money is in the Saldo.
+    er(await post("send", sendBody(second)), "CNA");
+    const dollars = randomUUID();
+    assert.deepEqual(cashRows(await post("cashopen", openBody(second, "250.00", "USD", dollars))), [`2;1;${today};250.00;250.00;;;;1;1`]);
+    // The idOperacion of an operation of the box is of the box: a send with the same one is another operation.
+    assert.equal((await post("send", sendBody(second, { idOperacion: dollars })))[0], "OK");
+    assert.equal(cashRows(await get("cash", second))[1], `2;1;${today};250.00;355.00;;;;1;1`);
+    // A Cobrador does not open his box: it is opened for him in the central.
+    er(await post("cashopen", openBody(await login("collector@cyp.local"), "0.00", "1")), "SPE");
+    // What is written wrong. Always 5 data; an amount left out and the version after it never make an opening.
+    er(await post("cashopen", `${second}|${randomUUID()}|0.00|3`), "PIN", "Parametros");
+    er(await post("cashopen", `${openBody(second, "0.00", "3")}|de más`), "PIN", "Parametros");
+    er(await post("cashopen", openBody(second, "0.00", "3", "")), "PIN", "idOperacion");
+    er(await post("cashopen", openBody(second, "5", "3")), "PIN", "MontoApertura");
+    er(await post("cashopen", openBody(second, "", "3")), "PIN", "MontoApertura");
+    er(await post("cashopen", openBody(second, "0.00", "9")), "PIN", "idMoneda");
+    er(await post("cashopen", openBody(second, "0.00", "3", randomUUID(), "")), "PIN", "Fecha");
+    er(await post("cashopen", openBody(second, "0.00", "3", randomUUID(), "2026-12-01")), "PIN", "Fecha");
+    er(await get("cashopen", `p=${second}|${randomUUID()}|3|${today}|3.10`), "PIN", "MontoApertura");
+    assert.equal(cashRows(await get("cash", second))[2], `3;0;${today};;;;;;1;1`, "none of them opened the box of euros");
+  } finally { await app.close(); }
+});
+
+test("0.15: Cerrar Caja closes the box it names by its Fecha and no other, with the exact count, and a discharge lowers the next opening", async () => {
+  const { state, today, yesterday } = cashFixture();
+  state.accounts.push(customCashier("sin-cierre", ["remittances.view", "remittances.create", "remittances.cash.view", "remittances.cash.open"]));
+  openRemittanceCash(state, admin, { operatorId: "sin-cierre", currency: "USD", openingAmount: 0 }, operators, new Date());
+  const { app, store, post, get, login } = await open(state);
+  const closeBody = (token: string, counted: string, discharged: string, currency: string, date: string, idOperacion: string = randomUUID()) =>
+    `${token}|${idOperacion}|${counted}|${discharged}|${currency}|${date}`;
+  const openBody = (token: string, amount: string, currency: string) => `${token}|${randomUUID()}|${amount}|${currency}|${today}`;
+  const closings = async () => (await store.read()).remittances.events.filter((event) => event.type === "closed").length;
+  try {
+    const cashier = await login(DEMO_CASHIER_EMAIL), start = await closings();
+    // The box of euros was left open yesterday. A petition closes only the box of the Fecha it names: with the Fecha of
+    // today, where there is no box, it is told how that currency stands.
+    er(await post("cashclose", closeBody(cashier, "200.00", "0.00", "3", today)), "ECI", "3");
+    // The count has to be the Saldo, to the cent; the Dato says it. A discharge cannot be more than what was counted.
+    er(await post("cashclose", closeBody(cashier, "199.99", "0.00", "3", yesterday)), "MNC", "200.00");
+    er(await post("cashclose", closeBody(cashier, "199.00", "500.00", "3", yesterday)), "MNC", "200.00");
+    er(await post("cashclose", closeBody(cashier, "200.00", "300.00", "3", yesterday)), "PIN", "MontoDescargo");
+    assert.equal(await closings(), start, "a petition that is refused closes nothing");
+    // The close of a box of a day before leaves that currency «sin abrir», with the opening that follows fixed:
+    // what was counted less what was discharged.
+    const idOperacion = randomUUID();
+    const closed = await post("cashclose", closeBody(cashier, "200.00", "50.00", "3", yesterday, idOperacion));
+    assert.equal(closed.length, 3); assert.deepEqual(cashRows(closed), [`3;0;${today};;;;;150.00;1;1`]);
+    const euros = (await store.read()).remittances.cashSessions.find((cash) => cash.operatorId === "demo-cashier" && cash.currency === "EUR")!;
+    assert.deepEqual([euros.status, euros.closedBy, euros.countedAmount], ["closed", "demo-cashier", 20_000]);
+    assert.ok((await store.read()).adminTools!.traces.some((trace) => trace.resource === "/cyp_cashclose" && trace.resourceId === euros.id));
+    // The same petition again answers how the currency stands; another idOperacion finds that box already closed.
+    assert.deepEqual((await get("cashclose", `p=${closeBody(cashier, "200.00", "50.00", "3", yesterday, idOperacion)}|3.0`)).slice(2), closed.slice(2));
+    er(await post("cashclose", closeBody(cashier, "200.00", "50.00", "3", yesterday)), "ECI", "0");
+    assert.equal(await closings(), start + 1);
+    // The box of today opens with what was left, and the petition of yesterday's close, repeated late, does not close it:
+    // it answers how the currency stands now.
+    assert.deepEqual(cashRows(await post("cashopen", openBody(cashier, "150.00", "3"))), [`3;1;${today};150.00;150.00;;;;1;1`]);
+    assert.deepEqual(cashRows(await post("cashclose", closeBody(cashier, "200.00", "50.00", "3", yesterday, idOperacion))), [`3;1;${today};150.00;150.00;;;;1;1`]);
+    er(await post("cashclose", closeBody(cashier, "150.00", "0.00", "3", yesterday)), "ECI", "1");
+    assert.equal(await closings(), start + 1, "the box of today stays open");
+    // The box of today: closed, it brings what was counted and discharged, and that day nothing else is done with it.
+    assert.deepEqual(cashRows(await post("cashclose", closeBody(cashier, "0.00", "0.00", "2", today))), [`2;2;${today};0.00;;0.00;0.00;;1;1`]);
+    er(await post("send", sendBody(cashier)), "CNA");
+    er(await post("cashopen", openBody(cashier, "0.00", "2")), "ECI", "2");
+    er(await post("cashadd", `${cashier}|${randomUUID()}|10.00||2|${today}`), "ECI", "2");
+    er(await post("cashclose", closeBody(cashier, "0.00", "0.00", "2", today)), "ECI", "2");
+    // A Cobrador closes the box that was opened for him; who lacks the permission does not, nor does supervision.
+    assert.deepEqual(cashRows(await post("cashclose", closeBody(await login("collector@cyp.local"), "0.00", "0.00", "USD", today))), [`2;2;${today};0.00;;0.00;0.00;;0;1`]);
+    er(await post("cashclose", closeBody(await login("sin-cierre@cyp.local"), "0.00", "0.00", "2", today)), "SPE");
+    er(await post("cashclose", closeBody(await login("supervisora@cyp.local"), "0.00", "0.00", "2", today)), "SPE");
+    // What is written wrong. Always 6 data; a discharge left out and the version after it never make a discharge.
+    er(await post("cashclose", `${cashier}|${randomUUID()}|150.00|0.00|3`), "PIN", "Parametros");
+    er(await post("cashclose", `${closeBody(cashier, "150.00", "0.00", "3", today)}|de más`), "PIN", "Parametros");
+    er(await post("cashclose", closeBody(cashier, "150.00", "0.00", "3", today, "")), "PIN", "idOperacion");
+    er(await post("cashclose", closeBody(cashier, "150", "0.00", "3", today)), "PIN", "MontoContado");
+    er(await post("cashclose", closeBody(cashier, "150.00", "", "3", today)), "PIN", "MontoDescargo");
+    er(await post("cashclose", closeBody(cashier, "150.00", "0.00", "9", today)), "PIN", "idMoneda");
+    er(await post("cashclose", closeBody(cashier, "150.00", "0.00", "3", "")), "PIN", "Fecha");
+    er(await post("cashclose", closeBody(cashier, "150.00", "0.00", "3", "2026-12-01")), "PIN", "Fecha");
+    er(await get("cashclose", `p=${cashier}|${randomUUID()}|150.00|3|${today}|3.10`), "PIN", "MontoDescargo");
+    assert.equal(cashRows(await get("cash", cashier))[2], `3;1;${today};150.00;150.00;;;;1;1`, "none of them closed the box of euros");
+  } finally { await app.close(); }
+});
+
+test("0.15: Entrega a Caja gives cash to the open box of today once, and with it a box that opened at zero can deliver", async () => {
+  const { state, today, yesterday } = cashFixture();
+  const { app, store, post, get, login } = await open(state);
+  const addBody = (token: string, amount: string, currency: string, note = "", idOperacion: string = randomUUID(), date = today) => `${token}|${idOperacion}|${amount}|${note}|${currency}|${date}`;
+  const additions = async () => ((await store.read()).remittances.cashMovements ?? []).filter((movement) => movement.type === "addition");
+  try {
+    const cashier = await login(DEMO_CASHIER_EMAIL), second = await login("caja2@cyp.local");
+    // Only to the box that is open today: ECI with how the box stands (0 sin abrir, 3 open from a day before), also for
+    // the box of euros named by its own Fecha, and for a petition kept from another day.
+    er(await post("cashadd", addBody(cashier, "100.00", "1")), "ECI", "0");
+    er(await post("cashadd", addBody(cashier, "100.00", "3")), "ECI", "3");
+    er(await post("cashadd", addBody(cashier, "100.00", "3", "", randomUUID(), yesterday)), "ECI", "3");
+    er(await post("cashadd", addBody(cashier, "100.00", "2", "", randomUUID(), yesterday)), "ECI", "1");
+    er(await post("cashadd", addBody(cashier, "0.00", "2")), "MIN");
+    assert.equal((await additions()).length, 0);
+    // The delivery: the Saldo goes up, and the note stays with the movement.
+    const idOperacion = randomUUID();
+    const added = await post("cashadd", addBody(cashier, "100.00", "2", "Fondo de la mañana", idOperacion));
+    assert.equal(added.length, 3); assert.deepEqual(cashRows(added), [`2;1;${today};0.00;100.00;;;;1;1`]);
+    const [movement] = await additions();
+    assert.deepEqual([movement.amount, movement.note, movement.actorId, movement.currency], [10_000, "Fondo de la mañana", "demo-cashier", "USD"]);
+    assert.ok((await store.read()).adminTools!.traces.some((trace) => trace.resource === "/cyp_cashadd" && trace.resourceId === movement.cashSessionId));
+    // The same petition again adds nothing; the same idOperacion with another amount is not a repetition.
+    assert.deepEqual((await post("cashadd", addBody(cashier, "100.00", "2", "Fondo de la mañana", idOperacion))).slice(2), added.slice(2));
+    assert.deepEqual((await get("cashadd", `p=${encodeURIComponent(addBody(cashier, "100.00", "USD", "Fondo de la mañana", idOperacion))}|3.0`)).slice(2), added.slice(2));
+    er(await post("cashadd", addBody(cashier, "200.00", "2", "Fondo de la mañana", idOperacion)), "OPD");
+    assert.equal((await additions()).length, 1);
+    // A box whose opening is fixed at zero has no money to deliver a send until cash is given to it.
+    const send = fields((await post("send", sendBody(cashier)))[2]);
+    assert.equal(cashRows(await post("cashopen", `${second}|${randomUUID()}|0.00|1|${today}`))[0], `1;1;${today};0.00;0.00;;;;1;1`);
+    const payBody = `${second}|${randomUUID()}|${send[1]}|5806.50`;
+    er(await post("pay", payBody), "CSF", "1");
+    assert.deepEqual(cashRows(await post("cashadd", addBody(second, "6000.00", "1"))), [`1;1;${today};0.00;6000.00;;;;1;1`]);
+    assert.equal((await post("pay", payBody))[0], "OK");
+    assert.equal(cashRows(await get("cash", second))[0], `1;1;${today};0.00;193.50;;;;1;1`);
+    // A Cobrador gives no cash to his box (it asks for the permission of opening it), nor does supervision.
+    er(await post("cashadd", addBody(await login("collector@cyp.local"), "10.00", "2")), "SPE");
+    er(await post("cashadd", addBody(await login("supervisora@cyp.local"), "10.00", "2")), "SPE");
+    // What is written wrong. Always 6 data, the Nota empty or with up to 500 characters; the version after a datum left
+    // out never lands on the amount.
+    er(await post("cashadd", `${cashier}|${randomUUID()}|10.00||2`), "PIN", "Parametros");
+    er(await post("cashadd", `${addBody(cashier, "10.00", "2", "nota")}|de más`), "PIN", "Parametros");
+    er(await post("cashadd", addBody(cashier, "10.00", "2", "", "")), "PIN", "idOperacion");
+    er(await post("cashadd", addBody(cashier, "10", "2")), "PIN", "Monto");
+    er(await post("cashadd", addBody(cashier, "10.00", "9")), "PIN", "idMoneda");
+    er(await post("cashadd", addBody(cashier, "10.00", "2", "x".repeat(501))), "PIN", "Nota");
+    er(await post("cashadd", addBody(cashier, "10.00", "2", "", randomUUID(), "hoy")), "PIN", "Fecha");
+    er(await get("cashadd", `p=${cashier}|${randomUUID()}|10.00||2|3.10`), "PIN", "Fecha");
+    er(await get("cashadd", `p=${cashier}|${randomUUID()}||2|${today}|3.10`), "PIN", "Monto");
+    assert.equal((await additions()).length, 2);
+  } finally { await app.close(); }
+});
