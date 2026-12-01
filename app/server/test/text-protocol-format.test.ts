@@ -73,6 +73,15 @@ test("parameters get their names; one too many or a line break is PIN with its n
   assert.deepEqual([Object.keys(sixteen).length, sixteen.idTipoTarjeta, sixteen.Titular, sixteen.Ultimos4], [19, "", "", ""]);
   assert.equal(namedParameters("send", Array.from({ length: 19 }, (_value, index) => String(index))).Ultimos4, "18");
   for (const length of [15, 17, 18, 20]) assert.throws(() => namedParameters("send", Array.from({ length }, () => "")), pin("Parametros"), String(length));
+  // Caja de Remesas (0.15): the petitions that write carry always all their data, and end with the box they name: its
+  // currency and its Fecha.
+  assert.deepEqual(namedParameters("cash", ["s"]), { idSesion: "s" });
+  assert.deepEqual(namedParameters("cashopen", ["s", "op", "0.00", "1", "20261201"]), { idSesion: "s", idOperacion: "op", MontoApertura: "0.00", idMoneda: "1", Fecha: "20261201" });
+  assert.deepEqual(Object.keys(namedParameters("cashclose", ["s", "op", "5.00", "0.00", "1", "20261201"])), ["idSesion", "idOperacion", "MontoContado", "MontoDescargo", "idMoneda", "Fecha"]);
+  assert.deepEqual(Object.keys(namedParameters("cashadd", ["s", "op", "5.00", "", "1", "20261201"])), ["idSesion", "idOperacion", "Monto", "Nota", "idMoneda", "Fecha"]);
+  for (const [command, count] of [["cashopen", 5], ["cashclose", 6], ["cashadd", 6]] as const)
+    for (const length of [count - 1, count + 1]) assert.throws(() => namedParameters(command, Array.from({ length }, () => "")), pin("Parametros"), `${command} ${length}`);
+  assert.throws(() => namedParameters("cash", ["s", "de más"]), pin("Parametros"));
 });
 
 test("each failure gets its code; an unknown one is left for EIC", () => {
@@ -148,6 +157,15 @@ test("the version of the application after the last datum is taken away, and onl
   const nineteen = [...sixteen, "1", "Ana Pérez", "4242"];
   assert.deepEqual(withoutVersion("send", nineteen), nineteen);
   assert.deepEqual(withoutVersion("send", [...nineteen, "3.0"]), nineteen);
+  // Caja de Remesas (0.15): the version is the datum after the last one, and with a datum left out it is never taken
+  // away, so it lands on the Fecha, which is no amount: the answer is PIN.
+  assert.deepEqual(withoutVersion("cash", ["s", "3.0"]), ["s"]);
+  assert.deepEqual(withoutVersion("cashopen", ["s", "op", "100.00", "1", "20261201", "3.0"]), ["s", "op", "100.00", "1", "20261201"]);
+  assert.deepEqual(withoutVersion("cashopen", ["s", "op", "1", "20261201", "3.10"]), ["s", "op", "1", "20261201", "3.10"]);
+  assert.deepEqual(withoutVersion("cashclose", ["s", "op", "5.00", "0.00", "1", "20261201", "3.0"]), ["s", "op", "5.00", "0.00", "1", "20261201"]);
+  assert.deepEqual(withoutVersion("cashclose", ["s", "op", "5.00", "1", "20261201", "3.10"]), ["s", "op", "5.00", "1", "20261201", "3.10"]);
+  assert.deepEqual(withoutVersion("cashadd", ["s", "op", "5.00", "", "1", "20261201", "3.0"]), ["s", "op", "5.00", "", "1", "20261201"]);
+  assert.deepEqual(withoutVersion("cashadd", ["s", "op", "5.00", "1", "20261201", "3.0"]), ["s", "op", "5.00", "1", "20261201", "3.0"]);
   // Entregar Envío: four data always, so 980.00 in last place is the amount. Envíos por Entregar: the session alone.
   assert.deepEqual(withoutVersion("pay", ["s", "operacion", "ENV00000001", "980.00"]), ["s", "operacion", "ENV00000001", "980.00"]);
   assert.deepEqual(withoutVersion("pay", ["s", "operacion", "ENV00000001", "980.00", "3.0"]), ["s", "operacion", "ENV00000001", "980.00"]);
