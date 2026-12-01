@@ -1,4 +1,4 @@
-// Plain-text protocol for the mobile application: the petitions of docs/protocolo-cyp/Protocolo CYP 0.16.txt.
+// Plain-text protocol for the mobile application: the petitions of docs/protocolo-cyp/Protocolo CYP 0.17.txt.
 // Each one is a thin adapter in front of the same functions the JSON API uses; no rule of the business lives here.
 // Two things are its own: the idCliente (the number of the internal identification of the client instead of its id,
 // clientIds and clientOf) and, in Entregar Envío, the order of its checks and the idOperacion that tells a repetition
@@ -13,7 +13,7 @@ import { authorizeRequest, currentAccessUser, guardCatalogChanges, requireRemitt
 import { listRemittanceClients, remittanceClientContact } from "./remittance-client-search.js";
 import { pendingDeliveries } from "./remittance-delivery-search.js";
 import {
-  addRemittanceCash, canSeeOutgoing, canSeeReceipt, cashBalance, closeRemittanceCash, createRemittance, currencies, DEFAULT_RECEIPT_FOOTER, deliverableByReference, getCommissionPolicy,
+  addRemittanceCash, cancelRemittance, canSeeOutgoing, canSeeReceipt, cashBalance, closeRemittanceCash, createRemittance, currencies, currentCash, DEFAULT_RECEIPT_FOOTER, deliverableByReference, getCommissionPolicy,
   openRemittanceCash, payoutOf, payRemittance, quoteRemittance, ratesInForce, remittanceCashStanding, remittanceReceiptIssuer,
   type AmountMode, type CashStanding, type Currency, type Remittance,
 } from "./remittances.js";
@@ -68,6 +68,8 @@ const PENDING: readonly [string, string] = ["GET", "/api/envios/recibos"], PAY: 
 // Caja de Remesas (0.15), by the paths of the web that do the same. Its state is read from the snapshot.
 const CASH_VIEW: readonly [string, string] = ["GET", "/api/envios/snapshot"], CASH_OPEN: readonly [string, string] = ["POST", "/api/envios/cajas/abrir"];
 const CASH_CLOSE: readonly [string, string] = ["POST", "/api/envios/cajas/x/cerrar"], CASH_ADD: readonly [string, string] = ["POST", "/api/envios/cajas/x/entregas"];
+// Cancelar Envío (0.17), by the path of the web that cancels a send.
+const CANCEL: readonly [string, string] = ["POST", "/api/envios/x/cancelar"];
 /** The check of each petition that needs more than a session: the equivalent path and the permission by its own name. */
 const ACCESS: Record<Exclude<ProtocolCommand, "login" | "logout" | "currencies" | "receipt">, readonly [readonly [string, string], Parameters<typeof requireRemittancePermission>[1]]> = {
   clients: [SEND, "remittances.create"], client: [SEND, "remittances.create"], quote: [SEND, "remittances.create"], send: [SEND, "remittances.create"],
@@ -84,6 +86,7 @@ const ACCESS: Record<Exclude<ProtocolCommand, "login" | "logout" | "currencies" 
   cashclose: [CASH_CLOSE, "remittances.cash.close"], cashadd: [CASH_ADD, "remittances.cash.open"],
   // Envíos Entregados (0.16), as Envíos por Entregar: what the account sees in Entregas de dinero.
   paid: [PENDING, "remittances.receipts"],
+  cancel: [CANCEL, "remittances.cancel"],
 };
 // Listado de Monedas is for whoever may send, see sends or deliver: the names of the currencies of a record.
 const CURRENCY_ACCESS = [[SEND, "remittances.create"], [VIEW, "remittances.view"], [PENDING, "remittances.receipts"]] as const;
@@ -248,6 +251,12 @@ function clientOf(state: State, idCliente: string) {
   }
   return (INTERNAL_IDENTIFICATION.test(idCliente) ? state.clients.find((row) => row.internalIdentification === idCliente) : undefined) ??
     state.clients.find((row) => row.id === idCliente);
+}
+/** The send of a NumEnvio that the account sees as it stands today; one it does not see is ENE, as one that is not there. */
+function visibleByReference(state: State, actor: User, numEnvio: string) {
+  const transfer = state.remittances.transfers.find((row) => row.envioReference === numEnvio);
+  if (!transfer || !(canSeeOutgoing(state, actor, transfer) || canSeeReceipt(state, actor, transfer))) throw new ProtocolError("ENE", undefined, numEnvio);
+  return transfer;
 }
 /** The client chosen for one side of a send; the error carries the idCliente as it came, as the document says. */
 function contactOf(state: State, actor: User, idCliente: string, side: "sender" | "recipient") {
@@ -541,8 +550,7 @@ export async function registerTextProtocol(app: FastifyInstance, deps: TextProto
     const input = namedParameters("receipt", parts);
     if (!/^ENV\d{8}$/.test(input.NumEnvio)) throw input.NumEnvio === "" ? missing("NumEnvio") : invalid("NumEnvio");
     const state = await deps.store.read();
-    const transfer = state.remittances.transfers.find((row) => row.envioReference === input.NumEnvio);
-    if (!transfer || !(canSeeOutgoing(state, actor, transfer) || canSeeReceipt(state, actor, transfer))) throw new ProtocolError("ENE", undefined, input.NumEnvio);
+    const transfer = visibleByReference(state, actor, input.NumEnvio);
     // «Registrado por» is a name, never an id: the one of the account, as the web takes it (visibleOperatorNames). An
     // account that is not there comes empty, where the paper of the web prints a dash.
     const names = new Map([...deps.systemOperators, ...state.accounts].map((row) => [row.id, row.name]));
@@ -607,6 +615,74 @@ export async function registerTextProtocol(app: FastifyInstance, deps: TextProto
       }
       checkCatalogChanges();
       recordMutationTrace(state, actor, "/cyp_pay", {}, transfer, now);
+      const envio = receiptOf(state)(transfer);
+      state.idempotency.push({ id: scope, fingerprint, response: { protocol: TEXT_PROTOCOL_CHANNEL, transferId: transfer.id, envioReference: transfer.envioReference, envio }, createdAt: now.toISOString() });
+      return okLine(now, envio);
+    });
+  }
+
+  /**
+   * Cancelar Envío: a pending send is cancelled once, and what its sender paid goes back to him. In the order of
+   * Entregar Envío, with one check more before the amount: only the operator of the send (the user it is in the name
+   * of, who may not be who registered it) or Administración cancels it. The same petition again answers the record of
+   * the send; nothing is given back twice. Its row of idempotency is its own: the idOperacion of a send or of a
+   * delivery says nothing about a cancellation.
+   */
+  async function cancel(claims: Claims, parts: string[], now: Date) {
+    const input = namedParameters("cancel", parts), idOperacion = operationOf(input.idOperacion);
+    if (!/^ENV\d{8}$/.test(input.NumEnvio)) throw input.NumEnvio === "" ? missing("NumEnvio") : invalid("NumEnvio");
+    const total = amountOf("TotalAPagar", input.TotalAPagar), reason = textOf("Motivo", input.Motivo, 500);
+    if (!reason) throw missing("Motivo");
+    const reference = textOf("ReferenciaDevolucion", input.ReferenciaDevolucion, 160);
+    if (!isPaymentTextDraft(reference)) throw invalid("ReferenciaDevolucion");
+    if (!["", "0", "1"].includes(input.DevolucionVerificada)) throw invalid("DevolucionVerificada");
+    const fingerprint = createHash("sha256").update(["cancel", ...parts.slice(1)].join("|")).digest("hex");
+    return deps.store.transaction((state) => {
+      assertAuthSession(state, claims, claims.sid);
+      const actor = currentAccessUser(state, claims);
+      authorizeRequest(actor, ...CANCEL);
+      requireRemittancePermission(actor, "remittances.cancel");
+      const scope = `${TEXT_PROTOCOL_CHANNEL}:${actor.id}:cancel:${idOperacion}`;
+      const existing = state.idempotency.find((row) => row.id === scope);
+      if (existing) {
+        const saved = existing.response as { envioReference: string; envio: string; transferId: string };
+        if (existing.fingerprint !== fingerprint) throw new ProtocolError("OPD", "Ese idOperacion ya se usó en otra cancelación. Con esta petición no se canceló nada", saved.envioReference);
+        const cancelled = state.remittances.transfers.find((row) => row.id === saved.transferId);
+        return okLine(now, cancelled ? receiptOf(state)(cancelled) : saved.envio);
+      }
+      const transfer = visibleByReference(state, actor, input.NumEnvio);
+      // Before the amount: the total of a send is not confirmed to who cannot cancel it.
+      if (actor.role !== "admin" && transfer.sendingUserId !== actor.id) throw new ProtocolError("EDO", undefined, input.NumEnvio);
+      // What the application showed is what goes back: a wrong NumEnvio never cancels another send.
+      if (totalPaidForTransfer(transfer) !== total) throw new ProtocolError("MNC", "El TotalAPagar no es el de ese envío. No se canceló nada", input.NumEnvio);
+      if (transfer.status !== "pending") throw new ProtocolError("ENP", undefined, STATUS[transfer.status]);
+      // A payment that was not in cash is given back by the bank or the terminal: its reference, and the word of the
+      // user that it is done. With cash (or a send of before, with no payment saved) neither comes: the money leaves the box.
+      const inCash = !transfer.payment || transfer.payment.method === "cash", currency = transfer.sourceCurrency;
+      if (inCash) {
+        if (reference) throw invalid("ReferenciaDevolucion", "El dato ReferenciaDevolucion va vacío cuando el pago fue en efectivo");
+        if (input.DevolucionVerificada !== "") throw invalid("DevolucionVerificada", "El dato DevolucionVerificada va vacío cuando el pago fue en efectivo");
+      }
+      const checkCatalogChanges = guardCatalogChanges(state, actor, CANCEL[1]);
+      try {
+        // The box is the one of the operator of the send, in the currency the sender paid in, open today: also when
+        // the payment was not in cash and nothing leaves it. It is looked at before the refund, so a petition with the
+        // two data of the refund empty asks whether the send can be cancelled before the bank gives anything back: PNV
+        // is yes.
+        currentCash(state, transfer.sendingUserId, currency, now);
+        if (!inCash) {
+          if (input.DevolucionVerificada !== "1") throw new ProtocolError("PNV", "Falta confirmar que la devolución al remitente ya se hizo");
+          if (!reference) throw missing("ReferenciaDevolucion");
+        }
+        cancelRemittance(state, actor, transfer.id, reason, now, inCash ? undefined : { reference, verified: true });
+      } catch (error) {
+        const code = domainCode(error);
+        if (code === "CASH_NOT_OPEN") throw new ProtocolError("CNA", `No está abierta hoy la Caja de Remesas en ${currency} del usuario a cuyo nombre está el envío`, CURRENCY_IDS[currency]);
+        if (code === "INSUFFICIENT_CASH") throw new ProtocolError("CSF", `La Caja de Remesas en ${currency} no tiene fondos para devolver este envío`, CURRENCY_IDS[currency]);
+        throw error;
+      }
+      checkCatalogChanges();
+      recordMutationTrace(state, actor, "/cyp_cancel", {}, transfer, now);
       const envio = receiptOf(state)(transfer);
       state.idempotency.push({ id: scope, fingerprint, response: { protocol: TEXT_PROTOCOL_CHANNEL, transferId: transfer.id, envioReference: transfer.envioReference, envio }, createdAt: now.toISOString() });
       return okLine(now, envio);
@@ -739,6 +815,7 @@ export async function registerTextProtocol(app: FastifyInstance, deps: TextProto
     requireRemittancePermission(actor, permission);
     if (name === "send") return send(claims, parts, now);
     if (name === "pay") return pay(claims, parts, now);
+    if (name === "cancel") return cancel(claims, parts, now);
     if (name === "cashopen") return cashOpen(claims, parts, now);
     if (name === "cashclose") return cashClose(claims, parts, now);
     if (name === "cashadd") return cashAdd(claims, parts, now);

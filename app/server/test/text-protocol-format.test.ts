@@ -79,7 +79,7 @@ test("parameters get their names; one too many or a line break is PIN with its n
   assert.deepEqual(namedParameters("cashopen", ["s", "op", "0.00", "1", "20261201"]), { idSesion: "s", idOperacion: "op", MontoApertura: "0.00", idMoneda: "1", Fecha: "20261201" });
   assert.deepEqual(Object.keys(namedParameters("cashclose", ["s", "op", "5.00", "0.00", "1", "20261201"])), ["idSesion", "idOperacion", "MontoContado", "MontoDescargo", "idMoneda", "Fecha"]);
   assert.deepEqual(Object.keys(namedParameters("cashadd", ["s", "op", "5.00", "", "1", "20261201"])), ["idSesion", "idOperacion", "Monto", "Nota", "idMoneda", "Fecha"]);
-  for (const [command, count] of [["cashopen", 5], ["cashclose", 6], ["cashadd", 6]] as const)
+  for (const [command, count] of [["cashopen", 5], ["cashclose", 6], ["cashadd", 6], ["cancel", 7]] as const)
     for (const length of [count - 1, count + 1]) assert.throws(() => namedParameters(command, Array.from({ length }, () => "")), pin("Parametros"), `${command} ${length}`);
   assert.throws(() => namedParameters("cash", ["s", "de más"]), pin("Parametros"));
   // Datos del Recibo and Envíos Entregados (0.16).
@@ -176,6 +176,12 @@ test("the version of the application after the last datum is taken away, and onl
   assert.deepEqual(withoutVersion("receipt", ["s", "3.0"]), ["s", "3.0"]);
   assert.deepEqual(withoutVersion("paid", ["s", "3.0"]), ["s"]);
   assert.deepEqual(withoutVersion("paid", ["s", "20261201", "20261201", "2", "3.0"]), ["s", "20261201", "20261201", "2"]);
+  // Cancelar Envío (0.17): seven data always, the last one no amount. The version is the eighth, and with a datum left
+  // out it stays where the last datum goes.
+  const seven = ["s", "op", "ENV00000001", "105.00", "motivo", "", ""];
+  assert.deepEqual(withoutVersion("cancel", [...seven, "3.0"]), seven);
+  assert.deepEqual(withoutVersion("cancel", ["s", "op", "ENV00000001", "motivo", "", "", "3.10"]), ["s", "op", "ENV00000001", "motivo", "", "", "3.10"]);
+  assert.deepEqual(Object.keys(namedParameters("cancel", seven)), ["idSesion", "idOperacion", "NumEnvio", "TotalAPagar", "Motivo", "ReferenciaDevolucion", "DevolucionVerificada"]);
   // Entregar Envío: four data always, so 980.00 in last place is the amount. Envíos por Entregar: the session alone.
   assert.deepEqual(withoutVersion("pay", ["s", "operacion", "ENV00000001", "980.00"]), ["s", "operacion", "ENV00000001", "980.00"]);
   assert.deepEqual(withoutVersion("pay", ["s", "operacion", "ENV00000001", "980.00", "3.0"]), ["s", "operacion", "ENV00000001", "980.00"]);

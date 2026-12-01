@@ -74,8 +74,7 @@ Se detalla y se revisa cada una antes de programarla. Lo que ya quedó decidido 
   por el día de `paidAt` y los más recientes primero.
 - **Cancelar (`cancel`):** `idSesion|idOperacion|NumEnvio|TotalAPagar|Motivo|ReferenciaDevolucion|DevolucionVerificada`,
   siempre 7 datos.
-  - Orden: `ENE`, `MNC`, `ENP`, envío de otro (código propio, no `SPE`), los datos de la devolución, `CNA`, `CSF`.
-  - Sin referencia con un pago que no fue en efectivo, `PIN`; sin verificar, `PNV` con su mensaje.
+  - El orden y los códigos, en `entrega-3-cancelar.md` (el envío de otro tiene código propio, no `SPE`).
 - **Cliente nuevo (`newclient`):** `idSesion|idOperacion|Nombre|Identificacion|Telefono|Direccion|idRuta|idMoneda`,
   siempre 8 datos; sin `Lado`. Con una identificación que ya existe, `CYE` con el `idCliente`, y el documento pide que
   el usuario confirme que es esa persona. Va a «Antes de producción» que pueden quedar clientes sin envío.
