@@ -547,7 +547,7 @@ function addEvent(state: State, user: User, cash: CashSession, type: RemittanceE
     amount, actorId: user.id, createdAt: new Date(Math.max(now.getTime(), last ? last + 1 : 0)).toISOString(), ...(transferId ? { transferId } : {}), ...(reason ? { reason } : {}), ...(refund ? { refund } : {}),
   });
 }
-function currentCash(state: State, operatorId: string, currency: Currency, now: Date) {
+export function currentCash(state: State, operatorId: string, currency: Currency, now: Date) {
   const cash = state.remittances.cashSessions.find((c) => c.operatorId === operatorId && c.currency === currency && c.date === businessDate(now));
   if (!cash || cash.status !== "open") return fail("CASH_NOT_OPEN", "Abre la caja del operador y moneda para la fecha actual.", 409);
   return cash;

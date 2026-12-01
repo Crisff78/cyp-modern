@@ -1,6 +1,6 @@
 Protocolo de Intercambio de Datos (CyP)
 
- Versión: 0.16
+ Versión: 0.17
    Fecha: 01/12/2026
 
 
@@ -161,7 +161,8 @@ seguridad se encarga el HTTPS (la dirección empieza por https://).
    Envío va después de los 16 datos: es el dato 17 ((NUEVO) o el 20, si
    manda los 19 de un pago con tarjeta). En Entregar Envío va después de
    los 4: es el dato 5. (NUEVO) En Abrir Caja, Cerrar Caja y Entrega a
-   Caja va después de sus 5, 6 y 6 datos.
+   Caja va después de sus 5, 6 y 6 datos, y en Cancelar Envío después de
+   los 7.
  - Un importe nunca se confunde con él, porque la central solo aparta
    VersionApp cuando la petición ya trae todos sus datos obligatorios. En
    Cotizar Envío, 100.00 al final es el Monto.
@@ -282,8 +283,8 @@ línea y sin salto de línea al final. Hay dos formas:
    o no llega ninguna respuesta (le aconsejamos esperar unos 30 segundos),
    es un fallo de comunicación. La petición se puede repetir. En Registrar
    Envío y en Entregar Envío hay que repetirla con el MISMO idOperacion
-   (se explica en 3.2 y en 5.2). (NUEVO) Lo mismo en Abrir Caja, Cerrar
-   Caja y Entrega a Caja (7).
+   (se explica en 3.2 y en 5.2). (NUEVO) Lo mismo en Cancelar Envío (3.3)
+   y en Abrir Caja, Cerrar Caja y Entrega a Caja (7).
  - La excepción es el código HTTP 400: quiere decir que la
    dirección está mal escrita (vea el apartado 3). Repetirla igual no
    sirve: hay que corregirla.
@@ -441,9 +442,11 @@ Lo nuevo de esta versión
    4.2), con lo que hace falta para imprimir el recibo de un envío, y
    Envíos Entregados (paid, 5.3), con los envíos que el usuario ya
    entregó.
+ - Otra más que tampoco nos pidió: Cancelar Envío (cancel, 3.3), para
+   cancelar un envío pendiente y anotar la devolución al remitente.
  - Pagar con Tarjeta, abrir y cerrar la Caja de Remesas, los datos del
-   recibo y los envíos entregados ya no están en "No incluido en esta
-   versión".
+   recibo, los envíos entregados y cancelar un envío ya no están en "No
+   incluido en esta versión".
  - En las preguntas del final cambian la 1 y la 6, y hay un punto nuevo,
    el 13.
 
@@ -478,6 +481,7 @@ Funcionalidades
 
 3.1- Cotizar Envío (quote)
 3.2- Registrar Envío (send)
+3.3- Cancelar Envío (cancel) (NUEVO)
 
 
 4- Recibos
@@ -981,8 +985,9 @@ Funcionalidades
 3.2- Registrar Envío
 --------------------
 
- Para qué sirve: registra el envío en la central. Junto con Entregar Envío
- (5.2), es una de las dos peticiones que mueven dinero.
+ Para qué sirve: registra el envío en la central. Como Entregar Envío
+ (5.2), es una petición que mueve dinero ((NUEVO) y también Cancelar Envío,
+ 3.3, y las de la Caja de Remesas, 7).
 
  Pet: /cyp_send?          (y a continuación estos 16 datos, en una sola
                            línea; por POST van en el cuerpo:)
@@ -1277,6 +1282,128 @@ Funcionalidades
  14 Banco             (vacío)
  15 Verificado        (vacío)
  16 Nota              (vacío)
+
+
+3.3- Cancelar Envío (NUEVO)
+---------------------------
+
+ (NUEVO: toda esta sección es nueva. La adelantamos nosotros, sin que
+ usted la pidiera: vea el punto 13 del final.)
+
+ Para qué sirve: cancela un envío que todavía está pendiente y anota que
+ al remitente se le devolvió lo que pagó.
+
+ Pet: /cyp_cancel?idSesion|idOperacion|NumEnvio|TotalAPagar|Motivo|ReferenciaDevolucion|DevolucionVerificada
+
+ Res: OK|FechayHora|Envio
+      ER|FechayHora|Código|Mensaje|Dato
+
+ Qué se manda (SIEMPRE los 7 datos, 6 pipes; con un pago en efectivo los
+ dos últimos van vacíos):
+
+ idOperacion: Como en Registrar Envío (3.2): su aplicación inventa uno
+              nuevo para cada cancelación y, si no llega respuesta o llega
+              EIC, repite la MISMA petición con el MISMO idOperacion. Si la
+              cancelación ya se había hecho, la central responde OK con el
+              mismo Envio y no devuelve nada otra vez. Solo queda usado
+              con un OK. La central lo recuerda por lo menos 7 días.
+
+ NumEnvio: El número del envío (ENV y 8 cifras).
+
+ TotalAPagar: Lo que pagó el remitente por ese envío (el dato 15 de su
+              registro): es lo que se le devuelve. Sirve de comprobación:
+              si no es el de ese envío, la central no cancela nada.
+
+ Motivo: Por qué se cancela (hasta 500 caracteres, sin | ni saltos de
+         línea). Obligatorio.
+
+ ReferenciaDevolucion: Si el remitente NO pagó en efectivo, el número del
+                       comprobante de la devolución que le hizo el banco o
+                       la terminal (hasta 160 caracteres). Con efectivo va
+                       vacía.
+
+ DevolucionVerificada: Si el remitente NO pagó en efectivo, su aplicación
+                       le pregunta al usuario si la devolución ya se hizo.
+                       Solo si dice que sí, manda 1. Con efectivo va
+                       vacío.
+
+ Qué devuelve:
+
+ Envio: El registro del envío con sus 20 datos (4.1), con el idEstado
+        en 2.
+
+ Errores propios:
+
+ ENE - No hay ningún envío con ese NumEnvio, o el usuario no lo puede ver.
+       El Dato es el NumEnvio.
+ EDO - Envío De Otro: ese envío está a nombre de otro usuario. Solo ese
+       usuario o el Administrador puede cancelarlo. El Dato es el NumEnvio.
+ MNC - El TotalAPagar no es el de ese envío. No se canceló nada. El Dato
+       es el NumEnvio.
+ ENP - El envío ya no está pendiente: ya se entregó (Dato 1) o ya está
+       cancelado (Dato 2).
+ CNA - No está abierta hoy la Caja de Remesas del usuario a cuyo nombre
+       está el envío, en la moneda en que pagó el remitente. El Dato es el
+       idMoneda.
+ PNV - El pago no fue en efectivo y falta DevolucionVerificada = 1. Todo lo
+       demás está bien: el envío se puede cancelar (nota 4).
+ CSF - Esa caja no tiene dinero para devolver el envío. El Dato es el
+       idMoneda.
+ OPD - Ese idOperacion ya se usó en otra cancelación, con otros datos. Con
+       esta petición no se canceló nada. El Dato es el NumEnvio del envío
+       que se canceló con él.
+ PIN - Falta un dato o no viene como se indica. También: falta el Motivo;
+       falta la ReferenciaDevolucion con un pago que no fue en efectivo; o
+       viene un dato de la devolución con un pago en efectivo.
+ SPE - El usuario no tiene permiso para cancelar envíos.
+
+ A tener en cuenta:
+
+ 1- OJO: una cancelación no se puede deshacer. Pida confirmación en
+    pantalla antes de mandarla.
+ 2- Solo se cancela un envío pendiente. Uno ya entregado no se cancela.
+ 3- Si el remitente pagó en EFECTIVO (idForma_Pago 1, o vacío en un envío
+    antiguo), el dinero se le devuelve SOLO cuando la central respondió
+    OK, y sale de la caja de la nota 5. Con un ER no se devuelve nada: ENP
+    quiere decir que ya se entregó o que ya lo canceló otra operación. Por
+    eso nunca cambie el idOperacion de una cancelación que quedó sin
+    respuesta.
+ 4- Si pagó de OTRA FORMA (2, 3 o 4), la central NO hace la devolución:
+    solo anota que el banco o la terminal ya la hicieron. Hágalo así:
+    a- Mande la petición con los dos últimos datos vacíos. Si responde
+       PNV, el envío se puede cancelar. Con otro ER, no devuelva nada.
+    b- El usuario hace la devolución en el banco o en la terminal.
+    c- Mande la petición con la ReferenciaDevolucion y con
+       DevolucionVerificada en 1. Puede llevar el mismo idOperacion.
+    Si en c llega un ER (por ejemplo, ENP porque en ese rato otro usuario
+    entregó el envío), el dinero ya se devolvió: avise al Administrador.
+ 5- En los dos casos hace falta abierta hoy la Caja de Remesas del usuario
+    a cuyo nombre está el envío, en la moneda en que pagó el remitente.
+ 6- El usuario a cuyo nombre está el envío: en los que registra su
+    aplicación, el que lo registró. En la central, el Administrador puede
+    registrar uno a nombre de otro usuario; en ese caso no es el
+    RegistradoPor de Datos del Recibo (4.2). El Administrador puede
+    cancelar el de cualquiera, pero la caja es la de ese usuario.
+ 7- La central comprueba en este orden: la sesión y el permiso (SNE, SNA,
+    SPE), que los datos vengan bien escritos (PIN), el idOperacion (OK u
+    OPD), que el envío exista (ENE), que sea del usuario (EDO), el monto
+    (MNC), que siga pendiente (ENP), con efectivo que los dos últimos datos
+    vengan vacíos (PIN), que la caja esté abierta (CNA), con otra forma de
+    pago la devolución (PNV, y después PIN si falta la referencia) y, con
+    efectivo, que la caja tenga dinero (CSF).
+ 8- Después de cancelarlo, Datos del Recibo (4.2) trae la fecha, el motivo
+    y la referencia de la devolución.
+
+ Ejemplo (un envío pagado en efectivo):
+
+ Pet: /cyp_cancel?idSesion|5b7d9f1a-3c5e-4a7c-9e1b-2d4f6a8c0e3f|ENV00000048|105.00|El%20cliente%20desisti%C3%B3||
+
+ Res: OK|20261201110000|c2a4e6f8-1b3d-4f5a-9c7e-0a1b2c3d4e5f;ENV00000048;REC00000048;AD0B35A22F305CA2;20261119093005;2;31;Juan Pérez;47;Ana Pérez;8295550111;2;100.00;5.00;105.00;1;5806.50;1;;40212345678
+
+ El mismo envío, si se hubiera pagado por transferencia (con la referencia
+ de la devolución y el 1 de que ya se hizo):
+
+ /cyp_cancel?idSesion|5b7d9f1a-3c5e-4a7c-9e1b-2d4f6a8c0e3f|ENV00000048|105.00|El%20cliente%20desisti%C3%B3|DEV-7781|1
 
 
 
@@ -2342,8 +2469,9 @@ Errores
    NumEnvio; ENP, el idEstado del envío (1 o 2); CNA y CSF, el idMoneda
    de la caja (su número). En Tasas Vigentes, TNE trae el
    idMoneda tal como se mandó. (NUEVO) En la Caja de Remesas: ECI trae el
-   idEstadoCaja de esa moneda, y MNC el monto que la central espera. En
-   los demás viene vacío.
+   idEstadoCaja de esa moneda, y MNC el monto que la central espera.
+   (NUEVO) Al cancelar es como al entregar, y EDO trae el NumEnvio. En los
+   demás viene vacío.
  - En cada petición pusimos sus errores propios. Además, PIN, DML, PNE, EIC
    y ORC pueden venir en cualquier petición; SNE y SNA en todas las que
    llevan idSesion; y SPE y CBI en todas esas menos Cerrar Sesión.
@@ -2374,8 +2502,9 @@ Errores
        un minuto.
  PNE - Petición No Encontrada: ese comando no existe.
  EIC - Error Interno de la Central: no se pudo completar. Se puede repetir
-       la petición. En Registrar Envío y en Entregar Envío se repite con
-       el mismo idOperacion.
+       la petición. En Registrar Envío y en Entregar Envío ((NUEVO) y en
+       Cancelar Envío y las tres de la caja que escriben) se repite con el
+       mismo idOperacion.
        Si después de unos 3 intentos sigue llegando EIC, deje de repetir y
        muestre el Mensaje.
  ORC - Operación Rechazada por la Central: la central no aceptó la
@@ -2401,24 +2530,33 @@ Errores
        otra vez.
  CNA - Caja No Abierta: el usuario no tiene abierta su Caja de Remesas.
        Al entregar, es la caja de la moneda que recibe el
-       destinatario.
+       destinatario. (NUEVO) Al cancelar, es la caja del usuario a cuyo
+       nombre está el envío, en la moneda en que pagó el remitente.
  EIS - Efectivo InSuficiente: lo Recibido es menos que el TotalAPagar.
  PNV - Pago No Verificado: falta Verificado = 1 en Transferencia,
-       Depósito o (NUEVO) Tarjeta.
+       Depósito o (NUEVO) Tarjeta. (NUEVO) Al cancelar: falta
+       DevolucionVerificada = 1, y todo lo demás está bien.
  OPD - OPeración Duplicada: ese idOperacion ya se usó con otros datos. El
        envío ya estaba registrado; no hay que mandarlo de nuevo.
-       Puede venir también al entregar.
+       Puede venir también al entregar y (NUEVO) al cancelar: en los dos
+       casos, con esa petición no se hizo nada.
+ EDO - (NUEVO) Envío De Otro: al cancelar, el envío está a nombre de otro
+       usuario. Solo ese usuario o el Administrador puede cancelarlo.
 
  De las entregas:
 
  ENE - Envío No Encontrado: no hay ningún envío con ese NumEnvio, o el
        usuario no lo puede ver. (NUEVO) Puede venir también en Datos del
-       Recibo.
+       Recibo y al cancelar.
  ENP - Envío No Pendiente: ya está entregado (Dato 1) o cancelado (Dato 2).
+       (NUEVO) También al cancelar.
  MNC - Monto No Coincide: el MontoARecibir no es el de ese envío. No se
-       entregó nada.
+       entregó nada. (NUEVO) Al cancelar: el TotalAPagar no es el de ese
+       envío, y no se canceló nada.
  CSF - Caja Sin Fondos: la Caja de Remesas del usuario no tiene dinero
-       suficiente para esa entrega.
+       suficiente para esa entrega. (NUEVO) Al cancelar: la caja del
+       usuario a cuyo nombre está el envío no tiene dinero para
+       devolverlo.
 
  De la Caja de Remesas (NUEVO):
 
@@ -2445,7 +2583,6 @@ No incluido en esta versión
  Esto todavía no se puede hacer desde la aplicación; se sigue haciendo en
 la central:
 
- - Cancelar un envío.
  - Crear (registrar) un cliente nuevo.
  - Sacar efectivo de la Caja de Remesas sin cerrarla, y ver sus
    movimientos.
@@ -2472,7 +2609,7 @@ una versión nueva de este documento.
  1- PlugIn y comandos: pusimos "cyp" y los comandos de este documento
     (login, logout, clients, client, quote, send, recs, pend, pay,
     currencies, rates y, (NUEVO), fees, cash, cashopen, cashclose,
-    cashadd, receipt y paid). ¿Tiene usted alguna regla para
+    cashadd, receipt, paid y cancel). ¿Tiene usted alguna regla para
     nombrarlos, o prefiere otros nombres? Si no, se quedan estos.
 
  2- Versión: su aplicación manda un número al final de la petición
@@ -2533,8 +2670,8 @@ una versión nueva de este documento.
      guardarlo y repetirlo cuando no llegue la respuesta?
 
  13- (NUEVO) Peticiones adelantadas: las de la Caja de Remesas (sección
-     7), Datos del Recibo (4.2) y Envíos Entregados (5.3) no nos las
-     pidió usted; las adelantamos. ¿Le sirven así? Si las quiere de otra
+     7), Datos del Recibo (4.2), Envíos Entregados (5.3) y Cancelar Envío
+     (3.3) no nos las pidió usted; las adelantamos. ¿Le sirven así? Si las quiere de otra
      forma (otros nombres, otros datos u otro orden), díganos antes de
      programarlas en su aplicación: mientras no las confirme, las podemos
      cambiar.
