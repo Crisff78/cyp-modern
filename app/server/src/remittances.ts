@@ -766,6 +766,10 @@ function visibleOperatorNames(state: State, user: User, systemOperators: User[],
   const names = new Map<string, string>([...systemOperators, ...state.accounts, user].map((row) => [row.id, row.name]));
   return Object.fromEntries([...ids].flatMap((id) => id && names.has(id) ? [[id, names.get(id)!]] : []));
 }
+/** The routes a new client may be registered in by that account: all of them, or the ones of a collector. */
+export function remittanceClientRoutes(state: State, user: User) {
+  return state.routes.filter((route) => user.role !== "collector" || route.collectorId === user.collectorId).map(({ id, name }) => ({ id, name }));
+}
 export function remittanceSnapshot(state: State, user: User, systemOperators: User[] = [], now = new Date()) {
   const date = businessDate(now);
   const canViewRates = hasRemittancePermission(user, "remittances.rates.view");
@@ -788,7 +792,7 @@ export function remittanceSnapshot(state: State, user: User, systemOperators: Us
     receiptIssuer: remittanceReceiptIssuer(state),
     clients: catalog.map((c) => ({ id: c.id, code: c.code, name: c.name, routeId: c.routeId, active: c.active !== false, preferredCurrency: c.preferredCurrency ?? "DOP",
       canSendFrom: clientInRoute(state, user, c.id), canReceive: clientInRoute(state, user, c.id) })),
-    clientRoutes: hasRemittancePermission(user, "remittances.clients.create") ? state.routes.filter((route) => user.role !== "collector" || route.collectorId === user.collectorId).map(({ id, name }) => ({ id, name })) : [],
+    clientRoutes: hasRemittancePermission(user, "remittances.clients.create") ? remittanceClientRoutes(state, user) : [],
     operators: operators.map(({ access: _access, ...row }) => row),
     // Only these operators can register remittances, so only they are valid for «Operador del envío».
     // The others stay in `operators` because administration may still open their cash box to pay receipts.

@@ -1,10 +1,10 @@
-# Protocolo de texto plano para la aplicación móvil (CYP 0.17)
+# Protocolo de texto plano para la aplicación móvil (CYP 0.18)
 
-Diecinueve peticiones `/cyp_*` que responden en texto plano, separadas por `|`, para que una aplicación móvil hecha por
+Veintiuna peticiones `/cyp_*` que responden en texto plano, separadas por `|`, para que una aplicación móvil hecha por
 otro equipo haga Envíos de Dinero contra CyP y los entregue. Orden de Rardiel del 2026-11-19: «Programalo y deja todo
 listo».
 
-- **El contrato** es [`protocolo-cyp/Protocolo CYP 0.17.txt`](<protocolo-cyp/Protocolo CYP 0.17.txt>): es el documento
+- **El contrato** es [`protocolo-cyp/Protocolo CYP 0.18.txt`](<protocolo-cyp/Protocolo CYP 0.18.txt>): es el documento
   que se le envía a quien programa la aplicación. Si el servidor y ese documento no coinciden, hay un fallo: se
   arregla el servidor o se envía una versión nueva del documento, nunca se deja pasar. El documento describe solo
   lo que existe hoy: no cuenta lo que se cambió o se quitó. Lo nuevo desde la última versión que tiene esa persona
@@ -24,8 +24,8 @@ listo».
   `designs/2026-11-26-moneda-numero/`; la 0.12 (`-1` en Tasas Vigentes), en `designs/2026-11-27-tasas-menos-uno/`; y la
   0.13 (pago con tarjeta y porcentajes), en `designs/2026-11-27-tarjeta-y-porcentajes/`; y la 0.14 (los porcentajes al
   iniciar sesión), en `designs/2026-11-27-porcentajes-inicio-sesion/`; y la 0.15 (la Caja de Remesas), la 0.16 (los
-  datos del recibo y los envíos entregados) y la 0.17 (cancelar un envío), las tres primeras de cuatro entregas que se
-  adelantan a lo que la otra parte pedirá, en `designs/2026-12-01-protocolo-adelantado/`. La 0.13 y las siguientes no le llegaron: el documento
+  datos del recibo y los envíos entregados), la 0.17 (cancelar un envío) y la 0.18 (crear un cliente), cuatro entregas
+  que se adelantan a lo que la otra parte pedirá, en `designs/2026-12-01-protocolo-adelantado/`. La 0.13 y las siguientes no le llegaron: el documento
   marca con `(NUEVO)` lo nuevo desde la 0.12.
 
 ## Dónde está cada cosa
@@ -118,6 +118,18 @@ No hay reglas del negocio nuevas ni migración. Lo propio del protocolo es su `i
   - **La petición repetida** responde el registro del envío y no devuelve nada dos veces. Su fila de `idempotency` es
     propia (`cyp:usuario:cancel:idOperacion`), como la de la caja: el `OPD` de Registrar Envío sigue queriendo decir
     que ese envío ya se registró.
+- **Crear un cliente (0.18).** La cuarta y última entrega adelantada.
+  - **`routes`** da las rutas que la web ofrece para una ficha nueva (`remittanceClientRoutes`, la misma del snapshot).
+  - **`newclient`** guarda un cliente sin ningún envío. La web solo lo guarda dentro de un envío; Rardiel lo aceptó para
+    la aplicación el 2026-12-01: «Sí, que lo guarde antes (Recomendado)». Las reglas de la ficha son las de la web
+    (`remittanceClientDraft` y `registerRemittanceClient`), con dos más, porque la aplicación no puede corregir una
+    ficha: la identificación se compara solo por sus letras y números (la web solo quita espacios y guiones), y un
+    código `INT…` o `CLI…` no es una identificación.
+  - **Con la identificación de otro** no crea nada: `CYE` con el `idCliente` de la ficha activa, o `CIN` si todas las que
+    la tienen están inactivas.
+  - **La petición repetida** responde la ficha como está ahora (`CIN` si la inactivaron). Su fila de `idempotency` es
+    propia (`cyp:usuario:client:idOperacion`) y guarda solo qué ficha es, ningún dato de la persona. La moneda cuenta por
+    su código, y vacía es el peso.
 - **Sesión.** Desde la 0.5, `idSesion` son 32 caracteres hexadecimales en mayúsculas: el `id` de su fila de
   `auth_sessions`, cifrado en un bloque AES-256 (`text-protocol-session.ts`). Ese `id` se ve en Administración y en las
   trazas, así que por sí solo no abre nada. La clave sale de `JWT_SECRET` y de `authVersion`: cambiar `JWT_SECRET`,
@@ -220,6 +232,8 @@ orígenes de CyP. El protocolo está pensado para una aplicación nativa.
 | Listado de recibos vacío; ningún envío por entregar | `RNE` |
 | `TRANSFER_NOT_FOUND`; al entregar o al cancelar, el envío no existe o la cuenta no lo vería ni pendiente | `ENE` |
 | `TRANSFER_NOT_PENDING`; al entregar o al cancelar, el envío ya está entregado o cancelado | `ENP` |
+| Al crear un cliente, ya hay uno activo con esa identificación (en la web, `CLIENT_ALREADY_EXISTS`) | `CYE` |
+| Al crear un cliente, los que tienen esa identificación están inactivos (en la web, `CLIENT_INACTIVE_EXISTS`) | `CIN` |
 | Al cancelar, el envío está a nombre de otro usuario y quien pide no es Administración (en la web, `FORBIDDEN`) | `EDO` |
 | Al cancelar un pago que no fue en efectivo, falta `DevolucionVerificada` = 1 | `PNV` |
 | Al entregar, el `MontoARecibir` no es el del envío; al cancelar, el `TotalAPagar`; en la caja, `OPENING_FIXED` y `CASH_UNBALANCED` (el Dato es el monto que la central espera) | `MNC` |
@@ -383,7 +397,16 @@ Hoy esto solo corre en la central de pruebas, con datos ficticios. Antes de pone
   - **Con un `idSesion` robado** se cancela cualquier envío pendiente de ese usuario (los que no fueron en efectivo, con
     una referencia inventada), y con el de Administración, los de todos. El dinero no sale de la central, pero baja lo
     que la caja espera.
-- **Lo que no hay.** La aplicación no puede sacar efectivo de la caja sin cerrarla ni crear un
+- **Crear un cliente desde la aplicación (0.18).**
+  - **Quedan clientes sin ningún envío.** Es lo que Rardiel aceptó. No hay forma de borrarlos, tampoco en la web: se
+    inactivan.
+  - **Con un `idSesion` robado** se pueden llenar los clientes de fichas falsas: el único freno es el límite de 120
+    peticiones por minuto y dirección IP durante las 8 horas de la sesión.
+  - **Por GET**, el nombre, la cédula, el teléfono y la dirección viajan en la dirección. El contrato recomienda POST.
+  - **`CIN` dice el número de una ficha inactiva**, que la web no da (Listado de Clientes nunca muestra inactivas).
+  - **Las fichas repetidas que ya haya** (la web no compara cédulas al crear un cliente en Clientes) siguen ahí: `CYE` da
+    una de las activas.
+- **Lo que no hay.** La aplicación no puede sacar efectivo de la caja sin cerrarla ni corregir o borrar la ficha de un
   cliente. Una entrega no se
   deshace (la central no tiene «anular una entrega»), y la central no guarda qué documento enseñó quien recibió. Si
   entre una página y otra de `pend` se entrega un envío, la página siguiente se salta una fila.

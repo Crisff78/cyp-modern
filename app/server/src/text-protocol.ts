@@ -1,9 +1,9 @@
-// Plain-text protocol for the mobile application (docs/protocolo-cyp/Protocolo CYP 0.17.txt).
+// Plain-text protocol for the mobile application (docs/protocolo-cyp/Protocolo CYP 0.18.txt).
 // This file has no Fastify in it: how a petition is read, how an answer is written and which code an error gets.
 import { DomainError } from "./domain.js";
 
 export const PROTOCOL_COMMANDS = ["login", "logout", "clients", "client", "quote", "send", "recs", "pend", "pay", "currencies", "rates", "fees",
-  "cash", "cashopen", "cashclose", "cashadd", "receipt", "paid", "cancel"] as const;
+  "cash", "cashopen", "cashclose", "cashadd", "receipt", "paid", "cancel", "routes", "newclient"] as const;
 export type ProtocolCommand = (typeof PROTOCOL_COMMANDS)[number];
 /** The names of the parameters, as the document writes them; a PIN error names the one that is wrong. */
 export const PROTOCOL_PARAMETERS: Record<Exclude<ProtocolCommand, "login">, readonly string[]> = {
@@ -34,6 +34,10 @@ export const PROTOCOL_PARAMETERS: Record<Exclude<ProtocolCommand, "login">, read
   // Cancelar Envío (0.17): always its seven data, the two of the refund empty when the payment was in cash. Its last
   // datum is no amount: a datum left out and the version of the application never land on the TotalAPagar.
   cancel: ["idSesion", "idOperacion", "NumEnvio", "TotalAPagar", "Motivo", "ReferenciaDevolucion", "DevolucionVerificada"],
+  // Listado de Rutas and Nuevo Cliente (0.18). The last datum of a new client is a currency, so the version of the
+  // application in its place is never taken for one.
+  routes: ["idSesion"],
+  newclient: ["idSesion", "idOperacion", "Nombre", "Identificacion", "Telefono", "Direccion", "idRuta", "idMoneda"],
 };
 export const PAGE_SIZE = 100;
 export const MAX_RECEIPT_DAYS = 31;
@@ -71,6 +75,7 @@ const MESSAGES: Record<string, string> = {
   MNC: "El monto no es el de ese envío. No se entregó nada",
   CSF: "Su Caja de Remesas no tiene fondos para esta entrega",
   ECI: "Su Caja de Remesas no está en el estado que pide esta operación. Consulte el Estado de la Caja",
+  CYE: "Ya hay un cliente con esa identificación. No se creó otro",
   EDO: "Ese envío está a nombre de otro usuario. Solo ese usuario o el Administrador puede cancelarlo",
 };
 export class ProtocolError extends Error {
@@ -98,6 +103,7 @@ const CENTRAL_SETUP: Record<string, string> = {
   COMMISSION_EXCEEDS_TOTAL: commissions, INVALID_COMMISSION: commissions, INVALID_DELIVERY_COMMISSION: commissions, COMMISSION_POLICY_MISMATCH: commissions,
   INVALID_RATE: "La central tiene que revisar una de sus tasas. Avise al Administrador",
   SEQUENCE_EXHAUSTED: "Se agotó la numeración de envíos de la central. Avise al Administrador",
+  CLIENT_SEQUENCE_EXHAUSTED: "Se agotó la numeración de clientes de la central. Avise al Administrador",
 };
 /**
  * Every failure of a petition, as an error of the protocol. A rule of the business without a code of its own goes
@@ -197,7 +203,7 @@ const VERSION = /^\d{1,3}(\.\d{1,3}){1,2}$/;
 export const isVersion = (value: string) => VERSION.test(value);
 /** The data a petition cannot go without. Whatever comes after them is optional. */
 const REQUIRED: Record<Exclude<ProtocolCommand, "login">, number> = { logout: 1, clients: 1, client: 2, quote: 4, send: 16, recs: 1, pend: 1, pay: 4, currencies: 1, rates: 1, fees: 1,
-  cash: 1, cashopen: 5, cashclose: 6, cashadd: 6, receipt: 2, paid: 1, cancel: 7 };
+  cash: 1, cashopen: 5, cashclose: 6, cashadd: 6, receipt: 2, paid: 1, cancel: 7, routes: 1, newclient: 8 };
 /**
  * The data without the version of the application, when it comes. It is always one datum more: it is taken away only
  * when the petition already has the data it cannot go without, so an amount in last place (100.00, written as a
@@ -217,7 +223,7 @@ export function assertOneLine(command: Exclude<ProtocolCommand, "login">, parts:
 const SEND_DATA = 16;
 // The petitions that write and carry always all their data (the ones that may be empty too): with another number of
 // them it is PIN, so the version of the application is always the datum after the last one.
-const FIXED_DATA: Partial<Record<ProtocolCommand, string>> = { cashopen: "Abrir Caja", cashclose: "Cerrar Caja", cashadd: "Entrega a Caja", cancel: "Cancelar Envío" };
+const FIXED_DATA: Partial<Record<ProtocolCommand, string>> = { cashopen: "Abrir Caja", cashclose: "Cerrar Caja", cashadd: "Entrega a Caja", cancel: "Cancelar Envío", newclient: "Nuevo Cliente" };
 /** The parameters by their name; the ones left out are empty. More than the petition has is PIN. */
 export function namedParameters(command: Exclude<ProtocolCommand, "login">, parts: string[]) {
   const names = PROTOCOL_PARAMETERS[command];
