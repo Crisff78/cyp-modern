@@ -1,4 +1,4 @@
-// Plain-text protocol for the mobile application: the petitions of docs/protocolo-cyp/Protocolo CYP 0.15.txt.
+// Plain-text protocol for the mobile application: the petitions of docs/protocolo-cyp/Protocolo CYP 0.16.txt.
 // Each one is a thin adapter in front of the same functions the JSON API uses; no rule of the business lives here.
 // Two things are its own: the idCliente (the number of the internal identification of the client instead of its id,
 // clientIds and clientOf) and, in Entregar Envío, the order of its checks and the idOperacion that tells a repetition
@@ -13,14 +13,14 @@ import { authorizeRequest, currentAccessUser, guardCatalogChanges, requireRemitt
 import { listRemittanceClients, remittanceClientContact } from "./remittance-client-search.js";
 import { pendingDeliveries } from "./remittance-delivery-search.js";
 import {
-  addRemittanceCash, canSeeOutgoing, cashBalance, closeRemittanceCash, createRemittance, currencies, deliverableByReference, getCommissionPolicy,
-  openRemittanceCash, payoutOf, payRemittance, quoteRemittance, ratesInForce, remittanceCashStanding,
+  addRemittanceCash, canSeeOutgoing, canSeeReceipt, cashBalance, closeRemittanceCash, createRemittance, currencies, DEFAULT_RECEIPT_FOOTER, deliverableByReference, getCommissionPolicy,
+  openRemittanceCash, payoutOf, payRemittance, quoteRemittance, ratesInForce, remittanceCashStanding, remittanceReceiptIssuer,
   type AmountMode, type CashStanding, type Currency, type Remittance,
 } from "./remittances.js";
 import { hasRemittancePermission } from "../../shared/access.mjs";
 import {
   cardArchiveApplies, cardPaymentCharge, isCardholderNameDraft, isPaymentTextDraft, PaymentValidationError, totalPaidForTransfer,
-  type CardType, type RemittancePaymentInput,
+  type CardType, type ReceiptIssuer, type RemittancePaymentInput,
 } from "../../shared/remittances/payment.mjs";
 import { boundedId } from "./input-validation.js";
 import {
@@ -69,7 +69,7 @@ const PENDING: readonly [string, string] = ["GET", "/api/envios/recibos"], PAY: 
 const CASH_VIEW: readonly [string, string] = ["GET", "/api/envios/snapshot"], CASH_OPEN: readonly [string, string] = ["POST", "/api/envios/cajas/abrir"];
 const CASH_CLOSE: readonly [string, string] = ["POST", "/api/envios/cajas/x/cerrar"], CASH_ADD: readonly [string, string] = ["POST", "/api/envios/cajas/x/entregas"];
 /** The check of each petition that needs more than a session: the equivalent path and the permission by its own name. */
-const ACCESS: Record<Exclude<ProtocolCommand, "login" | "logout" | "currencies">, readonly [readonly [string, string], Parameters<typeof requireRemittancePermission>[1]]> = {
+const ACCESS: Record<Exclude<ProtocolCommand, "login" | "logout" | "currencies" | "receipt">, readonly [readonly [string, string], Parameters<typeof requireRemittancePermission>[1]]> = {
   clients: [SEND, "remittances.create"], client: [SEND, "remittances.create"], quote: [SEND, "remittances.create"], send: [SEND, "remittances.create"],
   recs: [VIEW, "remittances.view"], pend: [PENDING, "remittances.receipts"], pay: [PAY, "remittances.pay"],
   // Tasas Vigentes, as Cotizar: whoever may quote sees the rates in force, as the web shows them to a cashier in the
@@ -82,9 +82,13 @@ const ACCESS: Record<Exclude<ProtocolCommand, "login" | "logout" | "currencies">
   // The box of the user himself. Giving cash to an open box asks for the permission of opening it, as in the web.
   cash: [CASH_VIEW, "remittances.cash.view"], cashopen: [CASH_OPEN, "remittances.cash.open"],
   cashclose: [CASH_CLOSE, "remittances.cash.close"], cashadd: [CASH_ADD, "remittances.cash.open"],
+  // Envíos Entregados (0.16), as Envíos por Entregar: what the account sees in Entregas de dinero.
+  paid: [PENDING, "remittances.receipts"],
 };
 // Listado de Monedas is for whoever may send, see sends or deliver: the names of the currencies of a record.
 const CURRENCY_ACCESS = [[SEND, "remittances.create"], [VIEW, "remittances.view"], [PENDING, "remittances.receipts"]] as const;
+// Datos del Recibo is for whoever sees the send, in Envíos or in Entregas: either permission, each by its path.
+const RECEIPT_ACCESS = [[VIEW, "remittances.view"], [PENDING, "remittances.receipts"]] as const;
 const METHODS = { cash: "1", card: "2", transfer: "3", deposit: "4" } as const;
 const STATUS = { pending: "0", paid: "1", cancelled: "2" } as const;
 // idEstadoCaja: how the box of a user stands in one currency (remittanceCashStanding).
@@ -142,6 +146,31 @@ const idOf = (name: string, value: string) => {
   if (!boundedId.safeParse(value).success) throw invalid(name);
   return value;
 };
+/** The dates of a list by days: today when none comes, one day when only the first comes, MAX_RECEIPT_DAYS at most. */
+const dateRangeOf = (input: Record<string, string>, now: Date) => {
+  const from = input.FechaInicial === "" ? businessDate(now) : parseDate(input.FechaInicial);
+  if (!from) throw invalid("FechaInicial");
+  const to = input.FechaFinal === "" ? from : parseDate(input.FechaFinal);
+  if (!to) throw invalid("FechaFinal");
+  if (to < from) throw invalid("FechaFinal", "La FechaFinal es anterior a la FechaInicial");
+  if (daysBetween(from, to) >= MAX_RECEIPT_DAYS) throw invalid("FechaFinal", `Entre la FechaInicial y la FechaFinal puede haber ${MAX_RECEIPT_DAYS} días como máximo`);
+  return { from, to };
+};
+/**
+ * The company of a printed receipt, Nombre;Eslogan;Direccion;Telefono;RNC;NotaPie, chosen as the web chooses it
+ * (remittanceReceipt, in app/shared/remittances/receipt.ts, which the server cannot import; a test compares both):
+ * the data saved in the send, and those of today only when the saved ones are not configured and those of today
+ * are. The generic name of the application goes out empty. The foot note is the saved one first.
+ */
+function issuerRecord(state: State, transfer: Remittance) {
+  const generic = (name?: string) => !name?.trim() || /^cobros y pagos$/i.test(name.trim());
+  const unconfigured = (issuer: ReceiptIssuer) => generic(issuer.name) && ![issuer.slogan, issuer.address, issuer.phone, issuer.rnc].some((value) => value?.trim());
+  const saved = transfer.receiptIssuer, today = remittanceReceiptIssuer(state);
+  const issuer = saved && (!unconfigured(saved) || unconfigured(today)) ? saved : today;
+  const footer = (saved?.footerNote || issuer.footerNote || DEFAULT_RECEIPT_FOOTER).trim().replace(/^nota:\s*/i, "");
+  const text = (value?: string) => value?.trim() ?? "";
+  return record(generic(issuer.name) ? "" : text(issuer.name), text(issuer.slogan), text(issuer.address), text(issuer.phone), text(issuer.rnc), footer);
+}
 /** The idOperacion the application invents for a petition that writes. */
 const operationOf = (value: string) => {
   if (!/^[A-Za-z0-9-]{8,64}$/.test(value)) throw value === "" ? missing("idOperacion") : invalid("idOperacion");
@@ -450,13 +479,7 @@ export async function registerTextProtocol(app: FastifyInstance, deps: TextProto
   }
 
   function receipts(state: State, actor: User, parts: string[], now: Date) {
-    const input = namedParameters("recs", parts);
-    const from = input.FechaInicial === "" ? businessDate(now) : parseDate(input.FechaInicial);
-    if (!from) throw invalid("FechaInicial");
-    const to = input.FechaFinal === "" ? from : parseDate(input.FechaFinal);
-    if (!to) throw invalid("FechaFinal");
-    if (to < from) throw invalid("FechaFinal", "La FechaFinal es anterior a la FechaInicial");
-    if (daysBetween(from, to) >= MAX_RECEIPT_DAYS) throw invalid("FechaFinal", `Entre la FechaInicial y la FechaFinal puede haber ${MAX_RECEIPT_DAYS} días como máximo`);
+    const input = namedParameters("recs", parts), { from, to } = dateRangeOf(input, now);
     if (!["", "0", "1", "2", "3"].includes(input.idEstado)) throw invalid("idEstado");
     const status = input.idEstado === "" || input.idEstado === "3" ? undefined : input.idEstado;
     const page = pageOf(input.Pagina);
@@ -483,6 +506,52 @@ export async function registerTextProtocol(app: FastifyInstance, deps: TextProto
     CURRENCY_IDS[transfer.destinationCurrency], moneyText(payoutOf(transfer)), transfer.payment ? METHODS[transfer.payment.method] : "", protocolStamp(transfer.paidAt),
     // The identification the recipient is asked for at the delivery: the copy saved in the send, not the client record of today.
     identityOf(transfer.recipientContact?.identification, recipientInternal));
+
+  /** Envíos Entregados: the sends already delivered that the account sees in Entregas de dinero, by the day of the delivery. */
+  function delivered(state: State, actor: User, parts: string[], now: Date) {
+    const input = namedParameters("paid", parts), { from, to } = dateRangeOf(input, now), page = pageOf(input.Pagina);
+    const visible = state.remittances.transfers.flatMap((transfer) => {
+      // A row saved as paid without its date (none is written so today) is left out instead of failing the list.
+      if (transfer.status !== "paid" || !transfer.paidAt || !canSeeReceipt(state, actor, transfer)) return [];
+      const date = businessDate(new Date(transfer.paidAt));
+      return date >= from && date <= to ? [{ transfer, paidAt: transfer.paidAt }] : [];
+    }).sort((a, b) => (a.paidAt < b.paidAt ? 1 : a.paidAt > b.paidAt ? -1 : 0) || b.transfer.sequence - a.transfer.sequence);
+    const { rows, more } = pageRows(visible, page);
+    if (!rows.length) throw new ProtocolError("RNE", "No hay envíos entregados que mostrar");
+    const receiptRow = receiptOf(state);
+    return okLine(now, more, rows.map((row) => receiptRow(row.transfer)).join("!"));
+  }
+
+  /**
+   * Datos del Recibo: the record of a send, the company of its receipt and what the printed receipts of the central
+   * carry that the record does not. For whoever sees that send in Envíos or in Entregas; nothing of the payment that the
+   * paper does not print comes (no reference, bank, holder or digits of a card).
+   */
+  async function receiptData(claims: Claims, parts: string[], now: Date) {
+    // Either permission serves. Only a refusal makes it try the other one: any other failure is not hidden as SPE.
+    let actor: User | undefined, refused: unknown = new ProtocolError("SPE");
+    for (const [path, permission] of RECEIPT_ACCESS) {
+      try { const user = await deps.authenticate(claims, ...path); requireRemittancePermission(user, permission); actor = user; break; }
+      catch (error) {
+        if (!["FORBIDDEN", "PERMISSION_REQUIRED"].includes(domainCode(error))) throw error;
+        refused = error;
+      }
+    }
+    if (!actor) throw refused;
+    const input = namedParameters("receipt", parts);
+    if (!/^ENV\d{8}$/.test(input.NumEnvio)) throw input.NumEnvio === "" ? missing("NumEnvio") : invalid("NumEnvio");
+    const state = await deps.store.read();
+    const transfer = state.remittances.transfers.find((row) => row.envioReference === input.NumEnvio);
+    if (!transfer || !(canSeeOutgoing(state, actor, transfer) || canSeeReceipt(state, actor, transfer))) throw new ProtocolError("ENE", undefined, input.NumEnvio);
+    // «Registrado por» is a name, never an id: the one of the account, as the web takes it (visibleOperatorNames). An
+    // account that is not there comes empty, where the paper of the web prints a dash.
+    const names = new Map([...deps.systemOperators, ...state.accounts].map((row) => [row.id, row.name]));
+    const payment = transfer.payment, cardType = payment?.method === "card" ? payment.cardType : undefined;
+    const detail = record(transfer.senderContact?.code ?? "", transfer.recipientContact?.address ?? "", moneyText(transfer.calculation?.deliveryCommissionAmount ?? 0),
+      cardType === "credit" ? "1" : cardType === "debit" ? "2" : "", names.get(transfer.registeredBy) ?? "",
+      protocolStamp(transfer.cancelledAt), transfer.cancelReason ?? "", transfer.refund?.reference ?? "");
+    return okLine(now, receiptOf(state)(transfer), issuerRecord(state, transfer), detail);
+  }
 
   function pending(state: State, actor: User, parts: string[], now: Date) {
     const input = namedParameters("pend", parts), text = textOf("Texto", input.Texto, 160), page = pageOf(input.Pagina);
@@ -662,6 +731,7 @@ export async function registerTextProtocol(app: FastifyInstance, deps: TextProto
     const claims = await sessionOf(parts[0]);
     if (name === "logout") return logout(claims, parts, now);
     if (name === "currencies") return currencyList(claims, parts, now);
+    if (name === "receipt") return receiptData(claims, parts, now);
     // The permission is asked twice on purpose: by the equivalent path, as the web does, and by its own name, so a
     // change in the table of paths can never leave these petitions open.
     const [path, permission] = ACCESS[name];
@@ -680,6 +750,7 @@ export async function registerTextProtocol(app: FastifyInstance, deps: TextProto
     if (name === "rates") return rates(state, parts, now);
     if (name === "fees") return fees(state, parts, now);
     if (name === "cash") return cashList(state, actor, parts, now);
+    if (name === "paid") return delivered(state, actor, parts, now);
     if (name === "recs") return receipts(state, actor, parts, now);
     throw new ProtocolError("PNE");
   }
