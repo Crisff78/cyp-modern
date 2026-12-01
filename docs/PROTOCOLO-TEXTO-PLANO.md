@@ -1,10 +1,10 @@
-# Protocolo de texto plano para la aplicación móvil (CYP 0.16)
+# Protocolo de texto plano para la aplicación móvil (CYP 0.17)
 
-Dieciocho peticiones `/cyp_*` que responden en texto plano, separadas por `|`, para que una aplicación móvil hecha por
+Diecinueve peticiones `/cyp_*` que responden en texto plano, separadas por `|`, para que una aplicación móvil hecha por
 otro equipo haga Envíos de Dinero contra CyP y los entregue. Orden de Rardiel del 2026-11-19: «Programalo y deja todo
 listo».
 
-- **El contrato** es [`protocolo-cyp/Protocolo CYP 0.16.txt`](<protocolo-cyp/Protocolo CYP 0.16.txt>): es el documento
+- **El contrato** es [`protocolo-cyp/Protocolo CYP 0.17.txt`](<protocolo-cyp/Protocolo CYP 0.17.txt>): es el documento
   que se le envía a quien programa la aplicación. Si el servidor y ese documento no coinciden, hay un fallo: se
   arregla el servidor o se envía una versión nueva del documento, nunca se deja pasar. El documento describe solo
   lo que existe hoy: no cuenta lo que se cambió o se quitó. Lo nuevo desde la última versión que tiene esa persona
@@ -23,9 +23,9 @@ listo».
   `designs/2026-11-26-listado-identificacion/`; la 0.11 (el `idMoneda` como número), en
   `designs/2026-11-26-moneda-numero/`; la 0.12 (`-1` en Tasas Vigentes), en `designs/2026-11-27-tasas-menos-uno/`; y la
   0.13 (pago con tarjeta y porcentajes), en `designs/2026-11-27-tarjeta-y-porcentajes/`; y la 0.14 (los porcentajes al
-  iniciar sesión), en `designs/2026-11-27-porcentajes-inicio-sesion/`; y la 0.15 (la Caja de Remesas) y la 0.16 (los
-  datos del recibo y los envíos entregados), las dos primeras de cuatro entregas que se adelantan a lo que la otra
-  parte pedirá, en `designs/2026-12-01-protocolo-adelantado/`. La 0.13 y las siguientes no le llegaron: el documento
+  iniciar sesión), en `designs/2026-11-27-porcentajes-inicio-sesion/`; y la 0.15 (la Caja de Remesas), la 0.16 (los
+  datos del recibo y los envíos entregados) y la 0.17 (cancelar un envío), las tres primeras de cuatro entregas que se
+  adelantan a lo que la otra parte pedirá, en `designs/2026-12-01-protocolo-adelantado/`. La 0.13 y las siguientes no le llegaron: el documento
   marca con `(NUEVO)` lo nuevo desde la 0.12.
 
 ## Dónde está cada cosa
@@ -33,7 +33,7 @@ listo».
 | Archivo | Qué hace |
 | --- | --- |
 | `app/server/src/text-protocol.ts` | Leer una petición, escribir una respuesta, los códigos y sus mensajes. Sin Fastify. |
-| `app/server/src/text-protocol-routes.ts` | Las once peticiones. Cada una llama a la misma lógica de la API JSON. |
+| `app/server/src/text-protocol-routes.ts` | Las peticiones. Cada una llama a la misma lógica de la API JSON. |
 | `app/server/src/remittance-delivery-search.ts` | Los envíos pendientes que una cuenta puede entregar, con su búsqueda (`pend`). |
 | `app/server/src/text-protocol-session.ts` | El `idSesion` de 32 caracteres: cifrar y descifrar el id de la sesión. |
 | `app/server/src/app.ts` | `authenticate` y `signIn`, que usan por igual la web y el protocolo. |
@@ -100,6 +100,24 @@ No hay reglas del negocio nuevas ni migración. Lo propio del protocolo es su `i
     configurar y los de hoy sí. La regla está escrita otra vez en `issuerRecord`; una prueba la compara con la web.
   - **`paid`** lista los entregados que la cuenta ve en Entregas de dinero, por el día de la entrega. Comparte con
     `recs` las reglas de fechas (`dateRangeOf`).
+- **Cancelar Envío (0.17).** La tercera entrega adelantada. `cancel` es un adaptador de `cancelRemittance`, la función
+  de `POST /api/envios/:id/cancelar`, con su permiso (`remittances.cancel`).
+  - **Siempre 7 datos** (`idSesion|idOperacion|NumEnvio|TotalAPagar|Motivo|ReferenciaDevolucion|DevolucionVerificada`):
+    con efectivo los dos últimos van vacíos. Así un dato que falte, o la versión de la aplicación detrás, nunca cae en
+    el `TotalAPagar`.
+  - **El orden** es el de Entregar Envío, con una comprobación más antes del monto: solo el operador del envío
+    (`sendingUserId`, que puede no ser quien lo registró) o Administración lo cancela (`EDO`). Va antes del monto para no
+    confirmarle el total a quien no puede cancelarlo. El envío se busca como en `receipt` (`visibleByReference`), con su
+    estado real: el que la cuenta no ve es `ENE`.
+  - **El `TotalAPagar`** es lo que pagó el remitente (`totalPaidForTransfer`, con el recargo de tarjeta): si no es el
+    de ese envío, `MNC`, y un `NumEnvio` mal escrito nunca cancela otro envío.
+  - **La devolución.** Con efectivo sale de la Caja de Remesas del operador del envío. Con otra forma de pago la
+    central no devuelve nada: anota la referencia y que el usuario dijo que ya se hizo. La caja se mira antes (`CNA`
+    antes que `PNV`): una petición con los dos datos de la devolución vacíos responde `PNV` cuando el envío se puede
+    cancelar, y la aplicación lo sabe antes de que el banco devuelva nada.
+  - **La petición repetida** responde el registro del envío y no devuelve nada dos veces. Su fila de `idempotency` es
+    propia (`cyp:usuario:cancel:idOperacion`), como la de la caja: el `OPD` de Registrar Envío sigue queriendo decir
+    que ese envío ya se registró.
 - **Sesión.** Desde la 0.5, `idSesion` son 32 caracteres hexadecimales en mayúsculas: el `id` de su fila de
   `auth_sessions`, cifrado en un bloque AES-256 (`text-protocol-session.ts`). Ese `id` se ve en Administración y en las
   trazas, así que por sí solo no abre nada. La clave sale de `JWT_SECRET` y de `authVersion`: cambiar `JWT_SECRET`,
@@ -200,9 +218,11 @@ orígenes de CyP. El protocolo está pensado para una aplicación nativa.
 | `PAYMENT_NOT_VERIFIED` | `PNV` |
 | Misma `idOperacion` con otros datos | `OPD` |
 | Listado de recibos vacío; ningún envío por entregar | `RNE` |
-| `TRANSFER_NOT_FOUND`; al entregar, el envío no existe o la cuenta no lo vería ni pendiente | `ENE` |
-| `TRANSFER_NOT_PENDING`; al entregar, el envío ya está entregado o cancelado | `ENP` |
-| Al entregar, el `MontoARecibir` no es el del envío; en la caja, `OPENING_FIXED` y `CASH_UNBALANCED` (el Dato es el monto que la central espera) | `MNC` |
+| `TRANSFER_NOT_FOUND`; al entregar o al cancelar, el envío no existe o la cuenta no lo vería ni pendiente | `ENE` |
+| `TRANSFER_NOT_PENDING`; al entregar o al cancelar, el envío ya está entregado o cancelado | `ENP` |
+| Al cancelar, el envío está a nombre de otro usuario y quien pide no es Administración (en la web, `FORBIDDEN`) | `EDO` |
+| Al cancelar un pago que no fue en efectivo, falta `DevolucionVerificada` = 1 | `PNV` |
+| Al entregar, el `MontoARecibir` no es el del envío; al cancelar, el `TotalAPagar`; en la caja, `OPENING_FIXED` y `CASH_UNBALANCED` (el Dato es el monto que la central espera) | `MNC` |
 | En la caja: `CASH_EXISTS`, `PREVIOUS_CASH_OPEN`, `CASH_CLOSED`, `CASH_NOT_OPEN`, o una `Fecha` que no es la de esa caja (el Dato es el `idEstadoCaja`) | `ECI` |
 | `INSUFFICIENT_CASH` | `CSF` |
 | Otra regla del negocio sin código propio (por ejemplo, de configuración) | `ORC`, con su mensaje |
@@ -352,7 +372,18 @@ Hoy esto solo corre en la central de pruebas, con datos ficticios. Antes de pone
 - **El recibo desde la aplicación (0.16).** La aplicación arma el recibo ella misma con los datos de `receipt`: si la
   central cambia su recibo, el de la aplicación no cambia solo. La regla de qué datos de la empresa van está escrita
   dos veces (web y servidor), y una prueba avisa si dejan de coincidir.
-- **Lo que no hay.** La aplicación no puede sacar efectivo de la caja sin cerrarla, cancelar un envío ni crear un
+- **Cancelar desde la aplicación (0.17).**
+  - **Una cancelación no se deshace**, y por GET deja el `idSesion` en la dirección, como Entregar Envío.
+  - **Lo que no fue en efectivo lo devuelve el banco o la terminal**, y la central solo tiene la palabra del usuario
+    de que ya se hizo y la referencia que escribió, igual que en la web.
+  - **Hace falta abierta hoy la caja del operador del envío**, en la moneda en que pagó el remitente, también
+    cuando el pago no fue en efectivo y de ella no sale nada: es la regla de la web.
+  - **Entre la devolución del banco y la petición** otro usuario puede entregar el envío: la central responde `ENP` y
+    el dinero ya se devolvió. Pasa igual en la web.
+  - **Con un `idSesion` robado** se cancela cualquier envío pendiente de ese usuario (los que no fueron en efectivo, con
+    una referencia inventada), y con el de Administración, los de todos. El dinero no sale de la central, pero baja lo
+    que la caja espera.
+- **Lo que no hay.** La aplicación no puede sacar efectivo de la caja sin cerrarla ni crear un
   cliente. Una entrega no se
   deshace (la central no tiene «anular una entrega»), y la central no guarda qué documento enseñó quien recibió. Si
   entre una página y otra de `pend` se entrega un envío, la página siguiente se salta una fila.
