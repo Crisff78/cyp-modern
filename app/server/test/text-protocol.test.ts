@@ -7,7 +7,8 @@ import { MemoryStore } from "../src/store.js";
 import { businessDate, hashPassword, type State, type User } from "../src/domain.js";
 import { DEMO_PASSWORD } from "../src/demo-credentials.js";
 import { DEMO_CASHIER_EMAIL, enrichCashierDemo } from "../src/demo-cashier-scenarios.js";
-import { cashBalance, closeRemittanceCash, openRemittanceCash, setCommissionPolicy, setDailyRate } from "../src/remittances.js";
+import { cashBalance, closeRemittanceCash, openRemittanceCash, remittanceReceiptIssuer, setCommissionPolicy, setDailyRate } from "../src/remittances.js";
+import { cleanReceiptFooterNote, remittanceReceipt } from "../../shared/remittances/receipt.js";
 import { MAX_ADDRESS_LENGTH, protocolStamp } from "../src/text-protocol.js";
 import type { CardVault } from "../src/card-vault.js";
 
@@ -1419,5 +1420,170 @@ test("0.15: Entrega a Caja gives cash to the open box of today once, and with it
     er(await get("cashadd", `p=${cashier}|${randomUUID()}|10.00||2|3.10`), "PIN", "Fecha");
     er(await get("cashadd", `p=${cashier}|${randomUUID()}||2|${today}|3.10`), "PIN", "Monto");
     assert.equal((await additions()).length, 2);
+  } finally { await app.close(); }
+});
+
+// Datos del Recibo and Envíos Entregados (0.16).
+const COMPANY = { "general.empresa": "Remesas Ejemplo SRL", "general.eslogan": "Rápido y seguro", "general.direccion": "Av. Principal 10, Local 2",
+  "general.telefono": "809-555-0100", "general.rnc": "1-01-00000-1", receiptFooterNote: "Nota: Guarde su recibo" };
+const receiptGroups = (parts: string[]) => { assert.equal(parts[0], "OK", parts.join("|")); assert.equal(parts.length, 5); return parts.slice(2).map(fields); };
+
+test("0.16: Datos del Recibo brings the send, the company of its receipt and what the printed receipts add, for whoever sees that send", async () => {
+  const state = fixture();
+  state.systemConfig = { ...state.systemConfig, ...COMPANY };
+  state.accounts.push(account("caja-2", "caja2@cyp.local", "cashier"), account("caja-3", "caja3@cyp.local", "cashier"),
+    customCashier("solo-ver", ["remittances.view"]), customCashier("solo-entregar", ["remittances.receipts"]));
+  const { app, store, post, get, login } = await open(state);
+  const card = (token: string, tail: string) => `${sendBody(token, { idForma_Pago: "2", Recibido: "", Referencia: "AUT-7788", Banco: "Banco Popular", Verificado: "1" })}|${tail}`;
+  // The same data as the web prints them: the receipt of the central, made with its own function.
+  const web = async (numEnvio: string) => {
+    const now = await store.read(), transfer = now.remittances.transfers.find((row) => row.envioReference === numEnvio)!;
+    const names = new Map(now.accounts.map((row) => [row.id, row.name]));
+    const receipt = remittanceReceipt(transfer as never, remittanceReceiptIssuer(now), "—", names.get(transfer.registeredBy) ?? "—", true, "sender");
+    const rows = new Map(receipt.sections.flatMap((section) => section.rows.map(([label, value]) => [String(label), String(value)] as const)));
+    return { issuer: [receipt.issuer.name, receipt.issuer.slogan ?? "", receipt.issuer.address, receipt.issuer.phone, receipt.issuer.rnc ?? "", cleanReceiptFooterNote(receipt.footer)], rows };
+  };
+  try {
+    const cashier = await login(DEMO_CASHIER_EMAIL), second = await login("caja2@cyp.local");
+    const sent = fields((await post("send", sendBody(cashier, { idRemitente: "cli-1", idDestinatario: "cli-2" })))[2]);
+    // Three groups: the record of the send, the company and the detail.
+    const answer = await get("receipt", `${cashier}|${sent[1]}`);
+    const [envio, empresa, detalle] = receiptGroups(answer);
+    assert.equal(answer[2], (await get("recs", cashier))[3], "the record of Listado de Recibos");
+    assert.equal(envio.length, 20);
+    assert.deepEqual(empresa, ["Remesas Ejemplo SRL", "Rápido y seguro", "Av. Principal 10, Local 2", "809-555-0100", "1-01-00000-1", "Guarde su recibo"]);
+    const saved = (await store.read()).remittances.transfers.find((row) => row.envioReference === sent[1])!;
+    assert.deepEqual(detalle, [saved.senderContact!.code, "Calle 5 #12, Santiago", "118.50", "", "Cajero de práctica", "", "", ""]);
+    const printed = await web(sent[1]);
+    assert.deepEqual(empresa, printed.issuer, "the company the web prints");
+    assert.deepEqual([detalle[0], detalle[1], detalle[4]], [printed.rows.get("Código del Cliente"), printed.rows.get("Dirección"), printed.rows.get("Registrado por")]);
+    assert.ok(printed.rows.has("Cargo de entrega"));
+    assert.deepEqual((await post("receipt", `${cashier}|${sent[1]}`)).slice(2), answer.slice(2), "by POST, the same");
+    assert.deepEqual((await get("receipt", `p=${cashier}|${sent[1]}|3.0`)).slice(2), answer.slice(2), "as the application calls");
+    // The company is the one saved in the send: a change of today does not rewrite a receipt already given.
+    await store.transaction((draft) => { draft.systemConfig = { ...draft.systemConfig, "general.empresa": "Otro Nombre SRL", receiptFooterNote: "Otra nota" }; });
+    assert.deepEqual(receiptGroups(await get("receipt", `${cashier}|${sent[1]}`))[1], empresa);
+    // Saved without its data (a send of before the company was written): those of today, with the foot note that was saved.
+    await store.transaction((draft) => {
+      draft.remittances.transfers.find((row) => row.envioReference === sent[1])!.receiptIssuer = { name: "Cobros y Pagos", address: "", phone: "", email: "", footerNote: "Nota: la de aquel día" };
+    });
+    const today = receiptGroups(await get("receipt", `${cashier}|${sent[1]}`))[1];
+    assert.deepEqual(today, ["Otro Nombre SRL", "Rápido y seguro", "Av. Principal 10, Local 2", "809-555-0100", "1-01-00000-1", "la de aquel día"]);
+    assert.deepEqual(today, (await web(sent[1])).issuer);
+    // Neither with its data: the name of the application goes out empty, never «Cobros y Pagos».
+    await store.transaction((draft) => { draft.systemConfig = { ...draft.systemConfig, "general.empresa": "Cobros y Pagos", "general.eslogan": "", "general.direccion": "", "general.telefono": "", "general.rnc": "", receiptFooterNote: "" }; });
+    const none = receiptGroups(await get("receipt", `${cashier}|${sent[1]}`))[1];
+    assert.deepEqual(none, ["", "", "", "", "", "la de aquel día"]); assert.deepEqual(none, (await web(sent[1])).issuer);
+    // With no company saved at all (an old row), the one of today and the foot note of always.
+    await store.transaction((draft) => { delete draft.remittances.transfers.find((row) => row.envioReference === sent[1])!.receiptIssuer; });
+    const old = receiptGroups(await get("receipt", `${cashier}|${sent[1]}`))[1];
+    assert.equal(old[5], "Conserve este recibo. Para consultas o reclamaciones, presente la referencia del envío."); assert.deepEqual(old, (await web(sent[1])).issuer);
+    // A card: its type, and nothing of the payment that the paper does not print.
+    const credit = fields((await post("send", card(cashier, "1|Ana Pérez|4242")))[2]), debit = fields((await post("send", card(cashier, "2||")))[2]);
+    const creditAnswer = await get("receipt", `${cashier}|${credit[1]}`);
+    assert.equal(receiptGroups(creditAnswer)[2][3], "1"); assert.equal(receiptGroups(await get("receipt", `${cashier}|${debit[1]}`))[2][3], "2");
+    for (const hidden of ["AUT-7788", "Banco Popular", "Ana Pérez", "4242"]) assert.ok(!creditAnswer.join("|").includes(hidden), hidden);
+    // Who sees it: who registered it; anyone who delivers, while it is pending; who delivered it. Another Cajero, once
+    // it is delivered, is told it does not exist for him.
+    assert.equal((await get("receipt", `${second}|${sent[1]}`))[0], "OK", "pending: whoever may deliver sees it");
+    assert.equal((await get("receipt", `${await login("solo-entregar@cyp.local")}|${sent[1]}`))[0], "OK", "with the permission of Entregas only");
+    er(await get("receipt", `${await login("solo-ver@cyp.local")}|${sent[1]}`), "ENE", sent[1]);
+    await store.transaction((draft) => {
+      const row = draft.remittances.transfers.find((transfer) => transfer.envioReference === sent[1])!;
+      row.status = "paid"; row.paidAt = new Date().toISOString(); row.paidBy = "caja-2";
+    });
+    assert.equal(receiptGroups(await get("receipt", `${second}|${sent[1]}`))[0][5], "1", "who delivered it");
+    assert.equal((await get("receipt", `${cashier}|${sent[1]}`))[0], "OK", "who registered it");
+    er(await get("receipt", `${await login("caja3@cyp.local")}|${sent[1]}`), "ENE", sent[1]);
+    assert.equal((await get("receipt", `${await login("supervisora@cyp.local")}|${sent[1]}`))[0], "OK", "supervision reads every send");
+    er(await get("receipt", `${await login("cliente@cyp.local")}|${sent[1]}`), "SPE");
+    // A cancelled send brings its date, its reason and the reference of the refund; a name that is not there, empty.
+    await store.transaction((draft) => {
+      const row = draft.remittances.transfers.find((transfer) => transfer.envioReference === credit[1])!;
+      row.status = "cancelled"; row.cancelledAt = new Date().toISOString(); row.cancelledBy = "demo-cashier"; row.cancelReason = "El cliente desistió";
+      row.refund = { method: "card", reference: "DEV-5501", confirmedBy: "demo-cashier", confirmedAt: row.cancelledAt }; row.registeredBy = "cuenta-borrada";
+    });
+    const [cancelled, , cancelDetail] = receiptGroups(await get("receipt", `${cashier}|${credit[1]}`));
+    assert.equal(cancelled[5], "2"); assert.match(cancelDetail[5], /^\d{14}$/); assert.deepEqual(cancelDetail.slice(6), ["El cliente desistió", "DEV-5501"]); assert.equal(cancelDetail[4], "");
+    er(await get("receipt", `${second}|${credit[1]}`), "ENE", credit[1]);
+    // «Registrado por» is the name of the account that registered it, also of one of the system, and when it is not
+    // the one of the operator of the send.
+    const boss = await login("admin@cyp.local"), own = fields((await post("send", sendBody(boss)))[2]);
+    assert.equal(receiptGroups(await get("receipt", `${boss}|${own[1]}`))[2][4], "Administración");
+    await store.transaction((draft) => { draft.remittances.transfers.find((transfer) => transfer.envioReference === debit[1])!.registeredBy = "demo-admin"; });
+    assert.equal(receiptGroups(await get("receipt", `${cashier}|${debit[1]}`))[2][4], "Administración");
+    // A Cobrador sees the send whose sender is of his route.
+    assert.equal((await get("receipt", `${await login("collector@cyp.local")}|${sent[1]}`))[0], "OK");
+    // A row of before, with no contacts, no payment and no calculation, and a card saved without its type: empty
+    // data and 0.00, never a failure. A separator or a line break in a text comes as a space; a note that is only
+    // «Nota:» comes empty. The company is still the one the web prints.
+    await store.transaction((draft) => {
+      const row = draft.remittances.transfers.find((transfer) => transfer.envioReference === own[1])!;
+      delete row.senderContact; delete row.recipientContact; delete row.payment; delete row.calculation;
+      row.receiptIssuer = { name: " Remesas; Ejemplo ", address: "Calle 1|Local 2\nSantiago", phone: " 809-555-0100 ", email: "", footerNote: "Nota:" };
+      delete (draft.remittances.transfers.find((transfer) => transfer.envioReference === debit[1])!.payment as { cardType?: string }).cardType;
+    });
+    const [, oldCompany, oldDetail] = receiptGroups(await get("receipt", `${boss}|${own[1]}`));
+    assert.deepEqual(oldDetail, ["", "", "0.00", "", "Administración", "", "", ""]);
+    assert.deepEqual(oldCompany, ["Remesas  Ejemplo", "", "Calle 1 Local 2 Santiago", "809-555-0100", "", ""]);
+    assert.equal(receiptGroups(await get("receipt", `${cashier}|${debit[1]}`))[2][3], "", "a card with no type saved");
+    // What is written wrong, and a send that is not there.
+    er(await get("receipt", cashier), "PIN", "NumEnvio");
+    er(await get("receipt", `${cashier}|env00000001`), "PIN", "NumEnvio");
+    er(await get("receipt", `${cashier}|${sent[1]}|de más`), "PIN", "Parametros");
+    er(await get("receipt", `${cashier}|ENV00000099`), "ENE", "ENV00000099");
+  } finally { await app.close(); }
+});
+
+test("0.16: Envíos Entregados lists the delivered sends an account sees in Entregas, by the day of the delivery, the latest first", async () => {
+  const state = fixture(), now = new Date();
+  state.accounts.push(account("caja-2", "caja2@cyp.local", "cashier"), customCashier("solo-ver", ["remittances.view"]), customCashier("solo-entregar", ["remittances.receipts"]));
+  for (const operatorId of ["demo-cashier", "caja-2"]) openRemittanceCash(state, admin, { operatorId, currency: "DOP", openingAmount: 2_000_000 }, operators, now);
+  const { app, store, post, get, login } = await open(state);
+  const numbers = (parts: string[]) => { assert.equal(parts[0], "OK", parts.join("|")); return parts[3].split("!").map((row) => fields(row)[1]); };
+  const yesterday = new Date(now.getTime() - 86_400_000), today = dayText(now), dayBefore = dayText(yesterday);
+  try {
+    const cashier = await login(DEMO_CASHIER_EMAIL), second = await login("caja2@cyp.local"), supervisor = await login("supervisora@cyp.local");
+    er(await get("paid", second), "RNE");
+    const [one, two, three] = [fields((await post("send", sendBody(cashier)))[2]), fields((await post("send", sendBody(cashier)))[2]), fields((await post("send", sendBody(cashier)))[2])];
+    assert.equal((await post("pay", `${second}|${randomUUID()}|${one[1]}|5806.50`))[0], "OK");
+    assert.equal((await post("pay", `${cashier}|${randomUUID()}|${two[1]}|5806.50`))[0], "OK");
+    // A Cajero, the ones he delivered; supervision and Administración, all of them: the latest delivery first.
+    const mine = await get("paid", second);
+    assert.equal(mine.length, 4); assert.equal(mine[2], "0"); assert.deepEqual(numbers(mine), [one[1]]);
+    const row = fields(mine[3]);
+    assert.equal(row.length, 20); assert.equal(row[5], "1"); assert.match(row[18], /^\d{14}$/);
+    assert.deepEqual(numbers(await get("paid", cashier)), [two[1]]);
+    assert.deepEqual(numbers(await get("paid", supervisor)), [two[1], one[1]]);
+    assert.deepEqual(numbers(await get("paid", await login("admin@cyp.local"))), [two[1], one[1]]);
+    assert.deepEqual(numbers(await get("paid", `p=${second}|3.0`)), [one[1]], "as the application calls");
+    assert.deepEqual(numbers(await post("paid", `${second}|${today}|${today}|1`)), [one[1]]);
+    er(await get("paid", `${second}|||2`), "RNE");
+    // The day is the one of the delivery, not the one of the send: sent three days ago and delivered yesterday.
+    await store.transaction((draft) => {
+      const transfer = draft.remittances.transfers.find((item) => item.envioReference === one[1])!;
+      transfer.createdAt = new Date(now.getTime() - 3 * 86_400_000).toISOString(); transfer.paidAt = yesterday.toISOString();
+    });
+    er(await get("paid", second), "RNE");
+    assert.deepEqual(numbers(await get("paid", `${second}|${dayBefore}`)), [one[1]]);
+    assert.deepEqual(numbers(await get("paid", `${supervisor}|${dayBefore}|${today}`)), [two[1], one[1]]);
+    // A row marked as delivered without its date is left out: it never fails the list.
+    await store.transaction((draft) => {
+      const transfer = draft.remittances.transfers.find((item) => item.envioReference === three[1])!;
+      transfer.status = "paid"; transfer.paidBy = "caja-2"; delete transfer.paidAt;
+    });
+    er(await get("paid", second), "RNE");
+    // The dates, as in Listado de Recibos.
+    er(await get("paid", `${second}|2026-12-01`), "PIN", "FechaInicial");
+    er(await get("paid", `${second}|${today}|${dayBefore}`), "PIN", "FechaFinal");
+    er(await get("paid", `${second}|20260101|20260201`), "PIN", "FechaFinal");
+    er(await get("paid", `${second}|||0`), "PIN", "Pagina");
+    er(await get("paid", `${second}||||de más`), "PIN", "Parametros");
+    // With the permission of Entregas only it is asked (he delivered none); a Cobrador, the ones to recipients of his
+    // route (none here). Who does not see deliveries does not ask for them.
+    er(await get("paid", await login("solo-entregar@cyp.local")), "RNE");
+    er(await get("paid", await login("collector@cyp.local")), "RNE");
+    er(await get("paid", await login("solo-ver@cyp.local")), "SPE");
+    er(await get("paid", await login("cliente@cyp.local")), "SPE");
   } finally { await app.close(); }
 });

@@ -82,6 +82,11 @@ test("parameters get their names; one too many or a line break is PIN with its n
   for (const [command, count] of [["cashopen", 5], ["cashclose", 6], ["cashadd", 6]] as const)
     for (const length of [count - 1, count + 1]) assert.throws(() => namedParameters(command, Array.from({ length }, () => "")), pin("Parametros"), `${command} ${length}`);
   assert.throws(() => namedParameters("cash", ["s", "de más"]), pin("Parametros"));
+  // Datos del Recibo and Envíos Entregados (0.16).
+  assert.deepEqual(namedParameters("receipt", ["s", "ENV00000001"]), { idSesion: "s", NumEnvio: "ENV00000001" });
+  assert.deepEqual(namedParameters("paid", ["s"]), { idSesion: "s", FechaInicial: "", FechaFinal: "", Pagina: "" });
+  assert.throws(() => namedParameters("receipt", ["s", "ENV00000001", "de más"]), pin("Parametros"));
+  assert.throws(() => namedParameters("paid", ["s", "", "", "", "de más"]), pin("Parametros"));
 });
 
 test("each failure gets its code; an unknown one is left for EIC", () => {
@@ -166,6 +171,11 @@ test("the version of the application after the last datum is taken away, and onl
   assert.deepEqual(withoutVersion("cashclose", ["s", "op", "5.00", "1", "20261201", "3.10"]), ["s", "op", "5.00", "1", "20261201", "3.10"]);
   assert.deepEqual(withoutVersion("cashadd", ["s", "op", "5.00", "", "1", "20261201", "3.0"]), ["s", "op", "5.00", "", "1", "20261201"]);
   assert.deepEqual(withoutVersion("cashadd", ["s", "op", "5.00", "1", "20261201", "3.0"]), ["s", "op", "5.00", "1", "20261201", "3.0"]);
+  // Datos del Recibo and Envíos Entregados (0.16): none of their data has the form of a version.
+  assert.deepEqual(withoutVersion("receipt", ["s", "ENV00000001", "3.0"]), ["s", "ENV00000001"]);
+  assert.deepEqual(withoutVersion("receipt", ["s", "3.0"]), ["s", "3.0"]);
+  assert.deepEqual(withoutVersion("paid", ["s", "3.0"]), ["s"]);
+  assert.deepEqual(withoutVersion("paid", ["s", "20261201", "20261201", "2", "3.0"]), ["s", "20261201", "20261201", "2"]);
   // Entregar Envío: four data always, so 980.00 in last place is the amount. Envíos por Entregar: the session alone.
   assert.deepEqual(withoutVersion("pay", ["s", "operacion", "ENV00000001", "980.00"]), ["s", "operacion", "ENV00000001", "980.00"]);
   assert.deepEqual(withoutVersion("pay", ["s", "operacion", "ENV00000001", "980.00", "3.0"]), ["s", "operacion", "ENV00000001", "980.00"]);

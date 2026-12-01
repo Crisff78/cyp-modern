@@ -115,13 +115,15 @@ export type CreateRemittanceInput = Omit<QuoteInput, "amountMode"> & {
   payment?: RemittancePaymentInput;
 };
 
+/** The foot note of a receipt when the central has none written (the same text the web keeps in receipt.ts). */
+export const DEFAULT_RECEIPT_FOOTER = "Conserve este recibo. Para consultas o reclamaciones, presente la referencia del envío.";
 export function remittanceReceiptIssuer(state: State): ReceiptIssuer {
   const field = (key: string) => typeof state.systemConfig?.[key] === "string" ? (state.systemConfig[key] as string).trim() : "";
   const rawName = field("general.empresa"), name = /^cobros y pagos$/i.test(rawName) ? "" : rawName;
   const logo = field("companyLogoDataUrl"), slogan = field("general.eslogan"), rnc = field("general.rnc");
   return { name, address: field("general.direccion"), phone: field("general.telefono"), email: field("general.correo"),
     ...(slogan ? { slogan } : {}), ...(rnc ? { rnc } : {}),
-    footerNote: field("receiptFooterNote") || "Conserve este recibo. Para consultas o reclamaciones, presente la referencia del envío.",
+    footerNote: field("receiptFooterNote") || DEFAULT_RECEIPT_FOOTER,
     ...(/^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/]+={0,2}$/.test(logo) && logo.length <= 24576 ? { logoDataUrl: logo } : {}) };
 }
 
