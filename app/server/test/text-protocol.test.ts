@@ -7,7 +7,7 @@ import { MemoryStore } from "../src/store.js";
 import { businessDate, hashPassword, type State, type User } from "../src/domain.js";
 import { DEMO_PASSWORD } from "../src/demo-credentials.js";
 import { DEMO_CASHIER_EMAIL, enrichCashierDemo } from "../src/demo-cashier-scenarios.js";
-import { cashBalance, closeRemittanceCash, openRemittanceCash, remittanceReceiptIssuer, setCommissionPolicy, setDailyRate, withdrawRemittanceCash } from "../src/remittances.js";
+import { cashBalance, closeRemittanceCash, openRemittanceCash, remittanceReceiptIssuer, remittanceSnapshot, setCommissionPolicy, setDailyRate, withdrawRemittanceCash } from "../src/remittances.js";
 import { cleanReceiptFooterNote, remittanceReceipt } from "../../shared/remittances/receipt.js";
 import { MAX_ADDRESS_LENGTH, protocolStamp } from "../src/text-protocol.js";
 import type { CardVault } from "../src/card-vault.js";
@@ -1766,5 +1766,141 @@ test("0.17: Cancelar Envío is for the user a send is in the name of, one that i
     const collector = await login("collector@cyp.local");
     er(await post("cancel", cancelBody(collector, mine)), "EDO", mine);
     assert.equal(fields((await post("cancel", cancelBody(collector, await sentBy(collector))))[2])[5], "2");
+  } finally { await app.close(); }
+});
+
+// Listado de Rutas and Nuevo Cliente (0.18).
+test("0.18: Listado de Rutas gives the routes the web offers for a new client, by name, to whoever may register one", async () => {
+  const state = fixture();
+  state.accounts.push(customCashier("sin-clientes", ["remittances.view", "remittances.create"]));
+  const { app, store, get, login } = await open(state);
+  try {
+    const cashier = await login(DEMO_CASHIER_EMAIL), collector = await login("collector@cyp.local");
+    const listed = async (token: string) => (await get("routes", token))[2].split("!").map(fields);
+    const rows = await listed(cashier);
+    assert.deepEqual(rows, [["route-2", "Gazcue · Centro"], ["route-3", "Los Prados"], ["route-1", "Zona Colonial"]]);
+    const desk = (await store.read()).accounts.find((row) => row.email === DEMO_CASHIER_EMAIL)!;
+    const web = remittanceSnapshot(await store.read(), { id: desk.id, name: desk.name, role: desk.role } as User, operators).clientRoutes;
+    assert.deepEqual(rows.map(([id, name]) => ({ id, name })).sort((a, b) => a.id < b.id ? -1 : 1), [...web].sort((a, b) => a.id < b.id ? -1 : 1));
+    assert.deepEqual(await listed(collector), [["route-1", "Zona Colonial"]], "a collector, his own");
+    assert.deepEqual((await get("routes", `p=${cashier}|3.0`)).slice(2), (await get("routes", cashier)).slice(2));
+    er(await get("routes", `${cashier}|1`), "PIN", "Parametros");
+    er(await get("routes", await login("supervisora@cyp.local")), "SPE");
+    er(await get("routes", await login("sin-clientes@cyp.local")), "SPE");
+    await store.transaction((draft) => { for (const route of draft.routes) if (route.collectorId === "col-1") route.collectorId = "col-2"; });
+    er(await get("routes", collector), "ORC");
+  } finally { await app.close(); }
+});
+
+test("0.18: Nuevo Cliente saves a client once, with the rules of the web, and one that is already there is told by its idCliente", async () => {
+  const state = fixture();
+  state.accounts.push(customCashier("sin-clientes", ["remittances.view", "remittances.create"]));
+  const { app, store, post, get, login } = await open(state);
+  type New = { idOperacion: string; Nombre: string; Identificacion: string; Telefono: string; Direccion: string; idRuta: string; idMoneda: string };
+  const body = (token: string, change: Partial<New> = {}) => {
+    const v: New = { idOperacion: randomUUID(), Nombre: "Luisa Núñez", Identificacion: "402-7654321-0", Telefono: "809-555-0144", Direccion: "Calle 9 #3", idRuta: "route-2", idMoneda: "2", ...change };
+    return [token, v.idOperacion, v.Nombre, v.Identificacion, v.Telefono, v.Direccion, v.idRuta, v.idMoneda].join("|");
+  };
+  const counts = async () => { const now = await store.read(); return [now.clients.length, now.clientIdentityReservations.length, now.idempotency.length]; };
+  try {
+    const cashier = await login(DEMO_CASHIER_EMAIL);
+    const start = await counts();
+    // What is written wrong: the first datum of the petition that is wrong, and nothing is left behind.
+    for (const [change, dato] of [
+      [{ idOperacion: "" }, "idOperacion"], [{ idOperacion: "corta" }, "idOperacion"],
+      [{ Nombre: "" }, "Nombre"], [{ Nombre: "12345" }, "Nombre"], [{ Nombre: "x".repeat(161) }, "Nombre"],
+      [{ Identificacion: "" }, "Identificacion"], [{ Identificacion: "---" }, "Identificacion"], [{ Identificacion: "001#234" }, "Identificacion"], [{ Identificacion: "1".repeat(81) }, "Identificacion"],
+      [{ Identificacion: "INT00000031" }, "Identificacion"], [{ Identificacion: "cli-0000 0012" }, "Identificacion"],
+      [{ Telefono: "809" }, "Telefono"], [{ Telefono: "809.555.0144" }, "Telefono"], [{ Direccion: "x".repeat(241) }, "Direccion"],
+      [{ idRuta: "" }, "idRuta"], [{ idRuta: "route-99" }, "idRuta"], [{ idMoneda: "4" }, "idMoneda"], [{ idMoneda: "-1" }, "idMoneda"],
+      [{ Identificacion: "", Telefono: "809" }, "Identificacion"], [{ Nombre: "Ana\nPérez" }, "Nombre"],
+    ] as const) er(await post("newclient", body(cashier, change)), "PIN", dato);
+    er(await post("newclient", body(cashier).split("|").slice(0, 7).join("|")), "PIN", "Parametros");
+    er(await post("newclient", `${body(cashier)}|de más`), "PIN", "Parametros");
+    er(await get("newclient", `p=${encodeURIComponent(body(cashier).split("|").slice(0, 7).join("|"))}|3.0`), "PIN", "idMoneda");
+    const person = await post("newclient", body(cashier, { Nombre: "777" }));
+    assert.match(person[3], /letras/, "the message is the one of the web");
+    assert.deepEqual(await counts(), start, "a petition that is refused leaves no client, no code and no idOperacion");
+    // The client: his number, the code of the series, and the eight data of Datos del Cliente.
+    const operation = randomUUID(), petition = body(cashier, { idOperacion: operation });
+    const created = await get("newclient", `p=${encodeURIComponent(petition)}|3.0`);
+    assert.equal(created.length, 3, created.join("|")); assert.equal(created[0], "OK");
+    const row = fields(created[2]);
+    assert.match(row[0], /^[1-9]\d*$/); assert.match(row[1], /^CLI\d{8}$/);
+    assert.deepEqual(row.slice(2), ["Luisa Núñez", "402-7654321-0", "809-555-0144", "", "Calle 9 #3", "2"]);
+    const saved = (await store.read()).clients.find((client) => client.code === row[1])!;
+    assert.deepEqual([saved.routeId, saved.active, saved.preferredCurrency, saved.internalIdentification], ["route-2", true, "USD", `INT${row[0].padStart(8, "0")}`]);
+    assert.deepEqual((await get("client", `${cashier}|${row[0]}`))[2], created[2]);
+    assert.deepEqual((await get("clients", `${cashier}|40276543210`))[3].split("!").map((line) => fields(line)[0]), [row[0]]);
+    assert.ok((await store.read()).adminTools!.traces.some((trace) => trace.resource === "/cyp_newclient" && trace.resourceId === saved.id));
+    const kept = (await store.read()).idempotency.find((item) => item.id.endsWith(`:client:${operation}`))!;
+    assert.deepEqual(kept.response, { protocol: "cyp", clientId: saved.id }, "which client, and none of his data");
+    // The same petition again, by POST, and with the currency by its code: the same client. With other data, OPD.
+    assert.deepEqual((await post("newclient", petition)).slice(2), created.slice(2));
+    assert.deepEqual((await post("newclient", body(cashier, { idOperacion: operation, idMoneda: "USD" }))).slice(2), created.slice(2));
+    const reused = await post("newclient", body(cashier, { idOperacion: operation, Nombre: "Otra Persona" }));
+    er(reused, "OPD", row[0]); assert.match(reused[3], /no se creó ninguno/);
+    // The idOperacion of a client says nothing to a send, and the new client may be sent to at once.
+    const sent = await post("send", sendBody(cashier, { idOperacion: operation, idDestinatario: row[0] }));
+    assert.equal(sent[0], "OK", sent.join("|"));
+    assert.equal((await counts())[0], start[0] + 1);
+    // An empty currency is the peso: empty, 1 and DOP are the same petition. Phone and address may be empty.
+    const plain = randomUUID(), bare = { idOperacion: plain, Identificacion: "PA-778899", Telefono: "", Direccion: "", idMoneda: "" };
+    const second = fields((await post("newclient", body(cashier, bare)))[2]);
+    assert.deepEqual(second.slice(3), ["PA-778899", "", "", "", "1"]);
+    for (const idMoneda of ["1", "DOP"]) assert.equal(fields((await post("newclient", body(cashier, { ...bare, idMoneda })))[2])[0], second[0]);
+    // A separator in a text is kept as the web keeps it, and goes out as a space; what is not seen becomes one.
+    const marks = fields((await post("newclient", body(cashier, { Nombre: "Ana; Pérez! @sur", Direccion: "Calle 1; casa 2", Identificacion: "B\u200B99-1" })))[2]);
+    assert.equal(marks.length, 8); assert.deepEqual([marks[2], marks[3], marks[6]], ["Ana  Pérez   sur", "B 99-1", "Calle 1  casa 2"]);
+    // The same cédula however it is written: the client that is there, and no other is created.
+    const before = await counts();
+    for (const text of ["402-7654321-0", "40276543210", "402 7654321 0", "402.7654321.0", "402/7654321/0", "402\u200B76543210", "4\uFE0F0276543210"])
+      er(await post("newclient", body(cashier, { Identificacion: text })), "CYE", row[0]);
+    er(await post("newclient", body(cashier, { Identificacion: "pa778899" })), "CYE", second[0]);
+    er(await post("newclient", body(cashier, { Identificacion: "001.1234567.8" })), "CYE", "cli-2");
+    assert.deepEqual(await counts(), before);
+    // With two records of one cédula the active one is the client, in either order; with only inactive ones, CIN.
+    await store.transaction((draft) => {
+      const copy = draft.clients.find((client) => client.id === "cli-2")!;
+      draft.clients.unshift({ ...copy, id: "antes", code: "ANTES-1", active: false }); draft.clients.push({ ...copy, id: "despues", code: "DESPUES-1", active: false });
+    });
+    er(await post("newclient", body(cashier, { Identificacion: "00112345678" })), "CYE", "cli-2");
+    await store.transaction((draft) => { draft.clients.find((client) => client.id === "cli-2")!.active = false; });
+    const inactive = await post("newclient", body(cashier, { Identificacion: "00112345678" }));
+    er(inactive, "CIN", "antes"); assert.match(inactive[3], /reactive/);
+    // The repetition, with the client made inactive since: CIN, as Datos del Cliente. The petition still creates no other.
+    await store.transaction((draft) => { draft.clients.find((client) => client.id === saved.id)!.active = false; });
+    er(await post("newclient", petition), "CIN", row[0]);
+    // A refused attempt leaves its idOperacion free.
+    const retry = randomUUID();
+    er(await post("newclient", body(cashier, { idOperacion: retry, Identificacion: "PA 778899" })), "CYE", second[0]);
+    assert.equal((await post("newclient", body(cashier, { idOperacion: retry, Identificacion: "PA-778800" })))[0], "OK");
+    // Permissions: Supervisión and a personalised account without the one of new clients, also to repeat.
+    er(await post("newclient", body(await login("supervisora@cyp.local"), { Identificacion: "ZZ-1" })), "SPE");
+    er(await post("newclient", body(await login("sin-clientes@cyp.local"), { Identificacion: "ZZ-1" })), "SPE");
+  } finally { await app.close(); }
+});
+
+test("0.18: Nuevo Cliente at the same time and by a collector: one record per cédula, and only in his route", async () => {
+  const { app, store, post, login, get } = await open();
+  const body = (token: string, idOperacion: string, identification: string, route: string) => [token, idOperacion, "Cliente de Prueba", identification, "", "", route, ""].join("|");
+  const clients = async () => (await store.read()).clients.length;
+  try {
+    const cashier = await login(DEMO_CASHIER_EMAIL), collector = await login("collector@cyp.local"), start = await clients();
+    const [a, b] = await Promise.all([post("newclient", body(cashier, randomUUID(), "AA-100", "route-1")), post("newclient", body(cashier, randomUUID(), "AA100", "route-1"))]);
+    assert.deepEqual([a, b].map((parts) => parts[0] === "OK" ? "OK" : parts[2]).sort(), ["CYE", "OK"]);
+    const [done, refused] = a[0] === "OK" ? [a, b] : [b, a];
+    assert.equal(refused[4], fields(done[2])[0]);
+    const same = body(cashier, randomUUID(), "AA-200", "route-1");
+    const [c, d] = await Promise.all([post("newclient", same), post("newclient", same)]);
+    assert.equal(c[0], "OK"); assert.deepEqual(d.slice(2), c.slice(2));
+    assert.equal(await clients(), start + 2);
+    // A collector registers only in his route. A client of another one is told to him, and is no sender for him.
+    er(await post("newclient", body(collector, randomUUID(), "AA-300", "route-2")), "PIN", "idRuta");
+    assert.equal((await post("newclient", body(collector, randomUUID(), "AA-300", "route-1")))[0], "OK");
+    const far = fields((await post("newclient", body(cashier, randomUUID(), "AA-400", "route-3")))[2])[0];
+    er(await post("newclient", body(collector, randomUUID(), "AA-400", "route-1")), "CYE", far);
+    er(await get("client", `${collector}|${far}|0`), "CFR", far);
+    assert.equal((await get("client", `${collector}|${far}|1`))[0], "OK");
   } finally { await app.close(); }
 });

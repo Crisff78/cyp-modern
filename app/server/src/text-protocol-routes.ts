@@ -1,4 +1,4 @@
-// Plain-text protocol for the mobile application: the petitions of docs/protocolo-cyp/Protocolo CYP 0.17.txt.
+// Plain-text protocol for the mobile application: the petitions of docs/protocolo-cyp/Protocolo CYP 0.18.txt.
 // Each one is a thin adapter in front of the same functions the JSON API uses; no rule of the business lives here.
 // Two things are its own: the idCliente (the number of the internal identification of the client instead of its id,
 // clientIds and clientOf) and, in Entregar Envío, the order of its checks and the idOperacion that tells a repetition
@@ -10,11 +10,14 @@ import { businessDate, DomainError, type State, type User } from "./domain.js";
 import type { Store } from "./store.js";
 import { assertAuthSession, endOwnAuthSession, recordMutationTrace } from "./admin-tools.js";
 import { authorizeRequest, currentAccessUser, guardCatalogChanges, requireRemittancePermission } from "./access.js";
+import { SYSTEM_CLIENT_CODE } from "./client-identities.js";
+import { remittanceClientDraft } from "./client-schema.js";
+import { registerRemittanceClient } from "./remittance-client-registration.js";
 import { listRemittanceClients, remittanceClientContact } from "./remittance-client-search.js";
 import { pendingDeliveries } from "./remittance-delivery-search.js";
 import {
   addRemittanceCash, cancelRemittance, canSeeOutgoing, canSeeReceipt, cashBalance, closeRemittanceCash, createRemittance, currencies, currentCash, DEFAULT_RECEIPT_FOOTER, deliverableByReference, getCommissionPolicy,
-  openRemittanceCash, payoutOf, payRemittance, quoteRemittance, ratesInForce, remittanceCashStanding, remittanceReceiptIssuer,
+  openRemittanceCash, payoutOf, payRemittance, quoteRemittance, ratesInForce, remittanceCashStanding, remittanceClientRoutes, remittanceReceiptIssuer,
   type AmountMode, type CashStanding, type Currency, type Remittance,
 } from "./remittances.js";
 import { hasRemittancePermission } from "../../shared/access.mjs";
@@ -87,6 +90,8 @@ const ACCESS: Record<Exclude<ProtocolCommand, "login" | "logout" | "currencies" 
   // Envíos Entregados (0.16), as Envíos por Entregar: what the account sees in Entregas de dinero.
   paid: [PENDING, "remittances.receipts"],
   cancel: [CANCEL, "remittances.cancel"],
+  // A new client (0.18): in the web it is registered within a send, so it is for whoever may send and register clients.
+  routes: [SEND, "remittances.clients.create"], newclient: [SEND, "remittances.clients.create"],
 };
 // Listado de Monedas is for whoever may send, see sends or deliver: the names of the currencies of a record.
 const CURRENCY_ACCESS = [[SEND, "remittances.create"], [VIEW, "remittances.view"], [PENDING, "remittances.receipts"]] as const;
@@ -252,6 +257,12 @@ function clientOf(state: State, idCliente: string) {
   return (INTERNAL_IDENTIFICATION.test(idCliente) ? state.clients.find((row) => row.internalIdentification === idCliente) : undefined) ??
     state.clients.find((row) => row.id === idCliente);
 }
+/**
+ * A cédula or a passport without what only separates it: 001-1234567-8 and 001.1234567.8 are the same one. The web
+ * leaves only spaces and hyphens out; the application cannot correct a record, so here nothing but letters and digits
+ * counts. What the web takes for the same one is the same one here too.
+ */
+const documentOf = (value: string) => value.normalize("NFKC").replace(/[^\p{L}\p{N}]/gu, "").toLocaleUpperCase("es");
 /** The send of a NumEnvio that the account sees as it stands today; one it does not see is ENE, as one that is not there. */
 function visibleByReference(state: State, actor: User, numEnvio: string) {
   const transfer = state.remittances.transfers.find((row) => row.envioReference === numEnvio);
@@ -344,11 +355,77 @@ export async function registerTextProtocol(app: FastifyInstance, deps: TextProto
 
   function client(state: State, actor: User, parts: string[], now: Date) {
     const input = namedParameters("client", parts), id = idOf("idCliente", input.idCliente);
-    const contact = contactOf(state, actor, id, sideOf(input.Lado));
+    return okLine(now, clientRecord(state, actor, id, sideOf(input.Lado)));
+  }
+  /** The eight fields of Datos del Cliente: the contact of a send, as the web gives it. */
+  function clientRecord(state: State, actor: User, idCliente: string, side: "sender" | "recipient") {
+    const contact = contactOf(state, actor, idCliente, side);
     // The contact of a send carries neither the currency nor the internal identification: they are in the client record.
     const saved = state.clients.find((row) => row.id === contact.id);
-    return okLine(now, record(clientIds(state).get(contact.id) ?? contact.id, contact.code, contact.name, identityOf(contact.identification, saved?.internalIdentification), contact.phone, contact.cellular, contact.address,
-      CURRENCY_IDS[saved?.preferredCurrency ?? "DOP"]));
+    return record(clientIds(state).get(contact.id) ?? contact.id, contact.code, contact.name, identityOf(contact.identification, saved?.internalIdentification), contact.phone, contact.cellular, contact.address,
+      CURRENCY_IDS[saved?.preferredCurrency ?? "DOP"]);
+  }
+
+  /** Listado de Rutas: the routes the web offers for a new client, by name. */
+  function routeList(state: State, actor: User, parts: string[], now: Date) {
+    namedParameters("routes", parts);
+    const rows = remittanceClientRoutes(state, actor).sort((a, b) => a.name.localeCompare(b.name, "es") || (a.id < b.id ? -1 : 1));
+    // Something is missing in the central, and asking again does not fix it.
+    if (!rows.length) throw new ProtocolError("ORC", "No hay rutas para registrar clientes. Avise al Administrador");
+    return okLine(now, rows.map((route) => record(route.id, route.name)).join("!"));
+  }
+
+  /**
+   * Nuevo Cliente: a client saved before any send (Rardiel, 2026-12-01: the web only saves it within one). The rules of
+   * the record are the ones of the web; here, besides, a cédula already there is told with its idCliente, however it is
+   * written, and a code of the central is not a cédula. The same petition again answers the record of the client and
+   * creates no other. Its row of idempotency keeps only which client it was, never his data.
+   */
+  async function newClient(claims: Claims, parts: string[], now: Date) {
+    const input = namedParameters("newclient", parts), idOperacion = operationOf(input.idOperacion);
+    // In the order of the petition, the first that is wrong. What is not seen becomes a space, as in every typed text.
+    const typed = { name: typedText(input.Nombre), identification: typedText(input.Identificacion), phone: typedText(input.Telefono), address: typedText(input.Direccion) };
+    const names = { name: "Nombre", identification: "Identificacion", phone: "Telefono", address: "Direccion" } as const;
+    const { shape } = remittanceClientDraft;
+    for (const field of ["name", "identification", "phone", "address"] as const) {
+      if (typed[field] === "" && (field === "name" || field === "identification")) throw missing(names[field]);
+      const checked = shape[field].safeParse(typed[field]);
+      if (!checked.success) throw invalid(names[field], checked.error.issues[0].message);
+    }
+    if (SYSTEM_CLIENT_CODE.test(documentOf(typed.identification)))
+      throw invalid("Identificacion", "Escriba la cédula o el pasaporte del cliente, no un código de la central");
+    const routeId = idOf("idRuta", input.idRuta), preferredCurrency = currencyOf("idMoneda", input.idMoneda === "" ? "DOP" : input.idMoneda);
+    // The currency counts by its code, and an empty one is the peso: 1, DOP and empty are the same petition.
+    const fingerprint = createHash("sha256").update(["newclient", ...parts.slice(1, 7), preferredCurrency].join("|")).digest("hex");
+    const [path, permission] = ACCESS.newclient;
+    return deps.store.transaction((state) => {
+      assertAuthSession(state, claims, claims.sid);
+      const actor = currentAccessUser(state, claims);
+      authorizeRequest(actor, ...path);
+      requireRemittancePermission(actor, permission);
+      const scope = `${TEXT_PROTOCOL_CHANNEL}:${actor.id}:client:${idOperacion}`;
+      const existing = state.idempotency.find((row) => row.id === scope);
+      if (existing) {
+        const { clientId } = existing.response as { clientId: string };
+        const idCliente = clientIds(state).get(clientId) ?? clientId;
+        if (existing.fingerprint !== fingerprint) throw new ProtocolError("OPD", "Ese idOperacion ya se usó para crear otro cliente. Con esta petición no se creó ninguno", idCliente);
+        return okLine(now, clientRecord(state, actor, idCliente, "recipient"));
+      }
+      if (!remittanceClientRoutes(state, actor).some((route) => route.id === routeId)) throw invalid("idRuta", "Esa ruta no está en el Listado de Rutas del usuario");
+      // Before the web looks for it: with two records of the same cédula, the active one is the client.
+      const same = state.clients.filter((row) => row.identification && documentOf(row.identification) === documentOf(typed.identification));
+      const found = same.find((row) => row.active !== false) ?? same[0];
+      if (found) {
+        const idCliente = clientIds(state).get(found.id) ?? found.id;
+        throw found.active === false ? new ProtocolError("CIN", "Ya hay un cliente inactivo con esa identificación. Pida al Administrador que lo reactive", idCliente) : new ProtocolError("CYE", undefined, idCliente);
+      }
+      const checkCatalogChanges = guardCatalogChanges(state, actor, path[1]);
+      const id = registerRemittanceClient(state, actor, remittanceClientDraft.parse({ ...typed, routeId, preferredCurrency }));
+      checkCatalogChanges();
+      recordMutationTrace(state, actor, "/cyp_newclient", {}, { id }, now);
+      state.idempotency.push({ id: scope, fingerprint, response: { protocol: TEXT_PROTOCOL_CHANNEL, clientId: id }, createdAt: now.toISOString() });
+      return okLine(now, clientRecord(state, actor, id, "recipient"));
+    });
   }
 
   function quote(state: State, parts: string[], now: Date) {
@@ -816,12 +893,14 @@ export async function registerTextProtocol(app: FastifyInstance, deps: TextProto
     if (name === "send") return send(claims, parts, now);
     if (name === "pay") return pay(claims, parts, now);
     if (name === "cancel") return cancel(claims, parts, now);
+    if (name === "newclient") return newClient(claims, parts, now);
     if (name === "cashopen") return cashOpen(claims, parts, now);
     if (name === "cashclose") return cashClose(claims, parts, now);
     if (name === "cashadd") return cashAdd(claims, parts, now);
     const state = await deps.store.read();
     if (name === "clients") return clients(state, actor, parts, now);
     if (name === "client") return client(state, actor, parts, now);
+    if (name === "routes") return routeList(state, actor, parts, now);
     if (name === "quote") return quote(state, parts, now);
     if (name === "pend") return pending(state, actor, parts, now);
     if (name === "rates") return rates(state, parts, now);

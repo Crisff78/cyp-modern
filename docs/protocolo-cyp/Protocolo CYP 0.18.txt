@@ -1,6 +1,6 @@
 Protocolo de Intercambio de Datos (CyP)
 
- Versión: 0.17
+ Versión: 0.18
    Fecha: 01/12/2026
 
 
@@ -20,7 +20,8 @@ Cómo se hace un envío, paso a paso
     mostrárselos al usuario (1.1).
  2- Listado de Clientes: se busca al que envía (remitente) y al que recibe
     (destinatario). El listado trae su identificación (cédula o
-    pasaporte), su teléfono y su dirección.
+    pasaporte), su teléfono y su dirección. (NUEVO) Si alguno no está, se
+    puede crear con Nuevo Cliente (2.4).
  3- Cotizar Envío: se mandan el monto y las monedas, y la central devuelve
     la comisión, el total que paga el remitente y lo que va a recibir el
     destinatario. Para que el usuario elija las monedas y vea sus
@@ -161,8 +162,8 @@ seguridad se encarga el HTTPS (la dirección empieza por https://).
    Envío va después de los 16 datos: es el dato 17 ((NUEVO) o el 20, si
    manda los 19 de un pago con tarjeta). En Entregar Envío va después de
    los 4: es el dato 5. (NUEVO) En Abrir Caja, Cerrar Caja y Entrega a
-   Caja va después de sus 5, 6 y 6 datos, y en Cancelar Envío después de
-   los 7.
+   Caja va después de sus 5, 6 y 6 datos, en Cancelar Envío después de los
+   7 y en Nuevo Cliente después de los 8.
  - Un importe nunca se confunde con él, porque la central solo aparta
    VersionApp cuando la petición ya trae todos sus datos obligatorios. En
    Cotizar Envío, 100.00 al final es el Monto.
@@ -283,8 +284,9 @@ línea y sin salto de línea al final. Hay dos formas:
    o no llega ninguna respuesta (le aconsejamos esperar unos 30 segundos),
    es un fallo de comunicación. La petición se puede repetir. En Registrar
    Envío y en Entregar Envío hay que repetirla con el MISMO idOperacion
-   (se explica en 3.2 y en 5.2). (NUEVO) Lo mismo en Cancelar Envío (3.3)
-   y en Abrir Caja, Cerrar Caja y Entrega a Caja (7).
+   (se explica en 3.2 y en 5.2). (NUEVO) Lo mismo en Nuevo Cliente (2.4),
+   en Cancelar Envío (3.3) y en Abrir Caja, Cerrar Caja y Entrega a Caja
+   (7).
  - La excepción es el código HTTP 400: quiere decir que la
    dirección está mal escrita (vea el apartado 3). Repetirla igual no
    sirve: hay que corregirla.
@@ -442,11 +444,13 @@ Lo nuevo de esta versión
    4.2), con lo que hace falta para imprimir el recibo de un envío, y
    Envíos Entregados (paid, 5.3), con los envíos que el usuario ya
    entregó.
- - Otra más que tampoco nos pidió: Cancelar Envío (cancel, 3.3), para
-   cancelar un envío pendiente y anotar la devolución al remitente.
+ - Y tres más que tampoco nos pidió: Cancelar Envío (cancel, 3.3), para
+   cancelar un envío pendiente y anotar la devolución al remitente;
+   Listado de Rutas (routes, 2.3) y Nuevo Cliente (newclient, 2.4), para
+   crear un cliente desde la aplicación.
  - Pagar con Tarjeta, abrir y cerrar la Caja de Remesas, los datos del
-   recibo, los envíos entregados y cancelar un envío ya no están en "No
-   incluido en esta versión".
+   recibo, los envíos entregados, cancelar un envío y crear un cliente ya
+   no están en "No incluido en esta versión".
  - En las preguntas del final cambian la 1 y la 6, y hay un punto nuevo,
    el 13.
 
@@ -474,6 +478,8 @@ Funcionalidades
 
 2.1- Listado de Clientes (clients)
 2.2- Datos del Cliente (client)
+2.3- Listado de Rutas (routes) (NUEVO)
+2.4- Nuevo Cliente (newclient) (NUEVO)
 
 
 3- Envíos
@@ -860,6 +866,138 @@ Funcionalidades
  Res: OK|20261119093000|31;CLI00000012;Juan Pérez;00112345678;8095550100;;Calle 5 #12, Santiago;1
 
  (En el ejemplo el Celular viene vacío: por eso hay dos ; seguidos.)
+
+
+2.3- Listado de Rutas (NUEVO)
+-----------------------------
+
+ (NUEVO: las secciones 2.3 y 2.4 son nuevas. Las adelantamos nosotros, sin
+ que usted las pidiera: vea el punto 13 del final.)
+
+ Para qué sirve: trae las rutas en las que el usuario puede registrar un
+ cliente nuevo. En CyP cada cliente es de una ruta.
+
+ Pet: /cyp_routes?idSesion
+
+ Res: OK|FechayHora|Rutas
+      ER|FechayHora|Código|Mensaje|Dato
+
+ Qué devuelve:
+
+ Rutas: Ruta1!Ruta2!...!RutaN, por orden de Nombre. Vienen todas (sin
+        páginas).
+
+ RutaX: idRuta;Nombre
+
+ idRuta: Es un texto de hasta 80 caracteres. Se manda tal como vino en
+         Nuevo Cliente (2.4). Las rutas pueden cambiar: pídalas al abrir
+         la pantalla del cliente nuevo.
+
+ Errores propios:
+
+ SPE - El usuario no tiene permiso para registrar clientes.
+ ORC - La central no tiene rutas para ese usuario. Lo resuelve el
+       Administrador.
+
+ A tener en cuenta:
+
+ 1- Un Cobrador recibe solo las suyas.
+
+ Ejemplo:
+
+ Pet: /cyp_routes?idSesion
+
+ Res: OK|20261201093000|7f1c2d3e-4a5b-4c6d-8e7f-9a0b1c2d3e4f;Ruta Norte!8a2d3e4f-5b6c-4d7e-9f80-ab1c2d3e4f5a;Ruta Sur
+
+
+2.4- Nuevo Cliente (NUEVO)
+--------------------------
+
+ Para qué sirve: guarda un cliente nuevo en la central, para usarlo
+ después como remitente o como destinatario de un envío.
+
+ Pet: /cyp_newclient?idSesion|idOperacion|Nombre|Identificacion|Telefono|Direccion|idRuta|idMoneda
+
+ Res: OK|FechayHora|Cliente
+      ER|FechayHora|Código|Mensaje|Dato
+
+ Van SIEMPRE los 8 datos (7 pipes), también los que pueden ir vacíos.
+
+ Qué se manda:
+
+ idOperacion: Como en Registrar Envío (3.2): su aplicación inventa uno
+              nuevo para cada cliente y, si no llega respuesta o llega EIC,
+              repite la MISMA petición con el MISMO idOperacion. Si el
+              cliente ya se había creado, la central responde OK con ese
+              cliente y no crea otro. Solo queda usado con un OK. La
+              central lo recuerda por lo menos 7 días.
+
+ Nombre: Obligatorio. Hasta 160 caracteres, con alguna letra.
+
+ Identificacion: La cédula o el pasaporte. Obligatoria. Hasta 80
+                 caracteres: letras, números, espacios, guiones, puntos y
+                 barras. No sirve un código de la central (INT... o CLI...).
+
+ Telefono: Puede ir vacío. De 8 a 15 números y hasta 40 caracteres; admite
+           + al inicio, espacios, guiones y paréntesis. No admite puntos ni
+           extensiones: 809.555.0100 da PIN.
+
+ Direccion: Puede ir vacía. Hasta 240 caracteres.
+
+ idRuta: La ruta del cliente: uno de los que vinieron en Listado de Rutas.
+
+ idMoneda: La moneda preferida del cliente. Puede ir vacía: es 1 (DOP).
+
+ Qué devuelve:
+
+ Cliente: Los mismos 8 datos de Datos del Cliente (2.2). El primero es el
+          idCliente, con el que se cotiza y se registra el envío.
+
+ Errores propios:
+
+ CYE - Cliente Ya Existe: ya hay un cliente con esa identificación (aunque
+       esté escrita con o sin guiones, espacios, puntos o barras). No se
+       creó otro. El Dato es su idCliente.
+ CIN - El cliente que tiene esa identificación está inactivo. El Dato es su
+       idCliente. Lo reactiva el Administrador en la central.
+ OPD - Ese idOperacion ya se usó para crear otro cliente, con otros datos.
+       Con esta petición no se creó ninguno. El Dato es el idCliente del
+       que se creó con él.
+ PIN - Falta un dato o no viene como se indica. El Dato es el primero que
+       está mal. Con idRuta: esa ruta no está en el Listado de Rutas del
+       usuario.
+ SPE - El usuario no tiene permiso para registrar clientes.
+
+ A tener en cuenta:
+
+ 1- Antes de crear un cliente, búsquelo por su cédula en el Listado de
+    Clientes (2.1).
+ 2- Si responde CYE, pida Datos del Cliente (2.2) con el idCliente del
+    Dato, muéstrelo, y que el usuario confirme que es esa persona antes de
+    hacer el envío con él.
+ 3- El cliente queda guardado aunque el envío no se llegue a hacer. Desde
+    la aplicación no se puede corregir ni borrar: pida confirmación en
+    pantalla antes de mandarlo.
+ 4- Un Cobrador registra clientes solo en sus rutas. Si le responde CYE con
+    un cliente de otra ruta, ese cliente le sirve de destinatario, pero no
+    de remitente (CFR).
+ 5- Le recomendamos mandarlo por POST: son los datos de una persona, y en
+    GET van en la dirección.
+ 6- En los textos, los caracteres ! ; @ vienen como espacios en las
+    respuestas, igual que en los demás clientes.
+ 7- La central comprueba en este orden: la sesión y el permiso (SNE, SNA,
+    SPE), que los datos vengan bien escritos (PIN), el idOperacion (OK u
+    OPD), la ruta (PIN) y la identificación (CYE, CIN).
+
+ Ejemplo:
+
+ Pet: /cyp_newclient?idSesion|2c4e6a8b-1d3f-4b5a-8c7e-9f0a1b2c3d4e|Ana%20P%C3%A9rez|402-1234567-8|8295550111|Calle%208%20%2320|7f1c2d3e-4a5b-4c6d-8e7f-9a0b1c2d3e4f|2
+
+ Res: OK|20261201093100|47;CLI00000021;Ana Pérez;402-1234567-8;8295550111;;Calle 8 #20;2
+
+ Si esa cédula ya era de un cliente:
+
+ Res: ER|20261201093100|CYE|Ya hay un cliente con esa identificación. No se creó otro|47
 
 
 
@@ -2470,7 +2608,8 @@ Errores
    de la caja (su número). En Tasas Vigentes, TNE trae el
    idMoneda tal como se mandó. (NUEVO) En la Caja de Remesas: ECI trae el
    idEstadoCaja de esa moneda, y MNC el monto que la central espera.
-   (NUEVO) Al cancelar es como al entregar, y EDO trae el NumEnvio. En los
+   (NUEVO) Al cancelar es como al entregar, y EDO trae el NumEnvio.
+   (NUEVO) En Nuevo Cliente, CYE, CIN y OPD traen un idCliente. En los
    demás viene vacío.
  - En cada petición pusimos sus errores propios. Además, PIN, DML, PNE, EIC
    y ORC pueden venir en cualquier petición; SNE y SNA en todas las que
@@ -2503,8 +2642,8 @@ Errores
  PNE - Petición No Encontrada: ese comando no existe.
  EIC - Error Interno de la Central: no se pudo completar. Se puede repetir
        la petición. En Registrar Envío y en Entregar Envío ((NUEVO) y en
-       Cancelar Envío y las tres de la caja que escriben) se repite con el
-       mismo idOperacion.
+       Nuevo Cliente, Cancelar Envío y las tres de la caja que escriben)
+       se repite con el mismo idOperacion.
        Si después de unos 3 intentos sigue llegando EIC, deje de repetir y
        muestre el Mensaje.
  ORC - Operación Rechazada por la Central: la central no aceptó la
@@ -2516,6 +2655,8 @@ Errores
 
  CNE - Cliente No Encontrado (o ningún cliente que mostrar en el listado).
  CIN - Cliente INactivo.
+ CYE - (NUEVO) Cliente Ya Existe: al crear un cliente, ya hay uno con esa
+       identificación. No se creó otro.
  CFR - Cliente Fuera de Ruta: el usuario es Cobrador y el remitente no es
        de su ruta. Al entregar, es el destinatario el que no es de
        su ruta.
@@ -2583,7 +2724,7 @@ No incluido en esta versión
  Esto todavía no se puede hacer desde la aplicación; se sigue haciendo en
 la central:
 
- - Crear (registrar) un cliente nuevo.
+ - Corregir o borrar los datos de un cliente.
  - Sacar efectivo de la Caja de Remesas sin cerrarla, y ver sus
    movimientos.
 
@@ -2609,8 +2750,8 @@ una versión nueva de este documento.
  1- PlugIn y comandos: pusimos "cyp" y los comandos de este documento
     (login, logout, clients, client, quote, send, recs, pend, pay,
     currencies, rates y, (NUEVO), fees, cash, cashopen, cashclose,
-    cashadd, receipt, paid y cancel). ¿Tiene usted alguna regla para
-    nombrarlos, o prefiere otros nombres? Si no, se quedan estos.
+    cashadd, receipt, paid, cancel, routes y newclient). ¿Tiene usted
+    alguna regla para nombrarlos, o prefiere otros nombres? Si no, se quedan estos.
 
  2- Versión: su aplicación manda un número al final de la petición
     (3.0); la central lo acepta y no lo usa. En las respuestas, el formato
@@ -2670,8 +2811,9 @@ una versión nueva de este documento.
      guardarlo y repetirlo cuando no llegue la respuesta?
 
  13- (NUEVO) Peticiones adelantadas: las de la Caja de Remesas (sección
-     7), Datos del Recibo (4.2), Envíos Entregados (5.3) y Cancelar Envío
-     (3.3) no nos las pidió usted; las adelantamos. ¿Le sirven así? Si las quiere de otra
-     forma (otros nombres, otros datos u otro orden), díganos antes de
+     7), Datos del Recibo (4.2), Envíos Entregados (5.3), Cancelar Envío
+     (3.3), Listado de Rutas (2.3) y Nuevo Cliente (2.4) no nos las pidió
+     usted; las adelantamos. ¿Le sirven así? Si las quiere de otra forma
+     (otros nombres, otros datos u otro orden), díganos antes de
      programarlas en su aplicación: mientras no las confirme, las podemos
      cambiar.

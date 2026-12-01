@@ -79,7 +79,7 @@ test("parameters get their names; one too many or a line break is PIN with its n
   assert.deepEqual(namedParameters("cashopen", ["s", "op", "0.00", "1", "20261201"]), { idSesion: "s", idOperacion: "op", MontoApertura: "0.00", idMoneda: "1", Fecha: "20261201" });
   assert.deepEqual(Object.keys(namedParameters("cashclose", ["s", "op", "5.00", "0.00", "1", "20261201"])), ["idSesion", "idOperacion", "MontoContado", "MontoDescargo", "idMoneda", "Fecha"]);
   assert.deepEqual(Object.keys(namedParameters("cashadd", ["s", "op", "5.00", "", "1", "20261201"])), ["idSesion", "idOperacion", "Monto", "Nota", "idMoneda", "Fecha"]);
-  for (const [command, count] of [["cashopen", 5], ["cashclose", 6], ["cashadd", 6], ["cancel", 7]] as const)
+  for (const [command, count] of [["cashopen", 5], ["cashclose", 6], ["cashadd", 6], ["cancel", 7], ["newclient", 8]] as const)
     for (const length of [count - 1, count + 1]) assert.throws(() => namedParameters(command, Array.from({ length }, () => "")), pin("Parametros"), `${command} ${length}`);
   assert.throws(() => namedParameters("cash", ["s", "de más"]), pin("Parametros"));
   // Datos del Recibo and Envíos Entregados (0.16).
@@ -176,6 +176,13 @@ test("the version of the application after the last datum is taken away, and onl
   assert.deepEqual(withoutVersion("receipt", ["s", "3.0"]), ["s", "3.0"]);
   assert.deepEqual(withoutVersion("paid", ["s", "3.0"]), ["s"]);
   assert.deepEqual(withoutVersion("paid", ["s", "20261201", "20261201", "2", "3.0"]), ["s", "20261201", "20261201", "2"]);
+  // Nuevo Cliente (0.18): eight data always, the last one a currency: the version is the ninth, and with a datum left
+  // out it stays in the place of the currency, which it is not.
+  const eight = ["s", "op", "Ana Pérez", "001-1234567-8", "", "", "route-1", ""];
+  assert.deepEqual(withoutVersion("newclient", [...eight, "3.0"]), eight);
+  assert.deepEqual(withoutVersion("newclient", [...eight.slice(0, 7), "3.0"]), [...eight.slice(0, 7), "3.0"]);
+  assert.deepEqual(Object.keys(namedParameters("newclient", eight)), ["idSesion", "idOperacion", "Nombre", "Identificacion", "Telefono", "Direccion", "idRuta", "idMoneda"]);
+  assert.deepEqual(withoutVersion("routes", ["s", "3.0"]), ["s"]);
   // Cancelar Envío (0.17): seven data always, the last one no amount. The version is the eighth, and with a datum left
   // out it stays where the last datum goes.
   const seven = ["s", "op", "ENV00000001", "105.00", "motivo", "", ""];
