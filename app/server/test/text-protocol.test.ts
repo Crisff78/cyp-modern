@@ -7,7 +7,7 @@ import { MemoryStore } from "../src/store.js";
 import { businessDate, hashPassword, type State, type User } from "../src/domain.js";
 import { DEMO_PASSWORD } from "../src/demo-credentials.js";
 import { DEMO_CASHIER_EMAIL, enrichCashierDemo } from "../src/demo-cashier-scenarios.js";
-import { cashBalance, closeRemittanceCash, openRemittanceCash, remittanceReceiptIssuer, setCommissionPolicy, setDailyRate } from "../src/remittances.js";
+import { cashBalance, closeRemittanceCash, openRemittanceCash, remittanceReceiptIssuer, setCommissionPolicy, setDailyRate, withdrawRemittanceCash } from "../src/remittances.js";
 import { cleanReceiptFooterNote, remittanceReceipt } from "../../shared/remittances/receipt.js";
 import { MAX_ADDRESS_LENGTH, protocolStamp } from "../src/text-protocol.js";
 import type { CardVault } from "../src/card-vault.js";
@@ -1585,5 +1585,186 @@ test("0.16: Envíos Entregados lists the delivered sends an account sees in Entr
     er(await get("paid", await login("collector@cyp.local")), "RNE");
     er(await get("paid", await login("solo-ver@cyp.local")), "SPE");
     er(await get("paid", await login("cliente@cyp.local")), "SPE");
+  } finally { await app.close(); }
+});
+
+// Cancelar Envío (0.17).
+test("0.17: Cancelar Envío cancels a pending send once, gives back what its sender paid, and only who registered it or Administración may", async () => {
+  const state = fixture(), now = new Date();
+  // 3.5 % of surcharge for a credit card: the sender of the example pays 108.68 with it.
+  setCommissionPolicy(state, admin, { transactionCommissionBps: 500, managerCommissionBps: 0, deliveryCommissionBps: 200, creditCardCommissionBps: 350 }, now);
+  state.accounts.push(account("caja-2", "caja2@cyp.local", "cashier"));
+  openRemittanceCash(state, admin, { operatorId: "caja-2", currency: "USD", openingAmount: 0 }, operators, now);
+  const { app, store, post, get, login } = await open(state);
+  const cancelBody = (token: string, numEnvio: string, total = "105.00", change: { reason?: string; reference?: string; verified?: string; idOperacion?: string } = {}) =>
+    [token, change.idOperacion ?? randomUUID(), numEnvio, total, change.reason ?? "El cliente desistió", change.reference ?? "", change.verified ?? ""].join("|");
+  const cancellations = async () => (await store.read()).remittances.events.filter((event) => event.type === "cancelled").length;
+  const dollars = async (operatorId: string) => {
+    const current = await store.read();
+    return cashBalance(current, current.remittances.cashSessions.find((cash) => cash.operatorId === operatorId && cash.currency === "USD")!).expected;
+  };
+  try {
+    const cashier = await login(DEMO_CASHIER_EMAIL), second = await login("caja2@cyp.local"), boss = await login("admin@cyp.local");
+    const sendOperation = randomUUID();
+    const one = fields((await post("send", sendBody(cashier, { idOperacion: sendOperation })))[2]);
+    assert.equal(await dollars("demo-cashier"), 10_500);
+    // What is written wrong. Always seven data, and a reason; a datum left out and the version after it never make a total.
+    er(await post("cancel", cancelBody(cashier, one[1], "105.00", { idOperacion: "" })), "PIN", "idOperacion");
+    er(await post("cancel", cancelBody(cashier, "env00000001")), "PIN", "NumEnvio");
+    er(await post("cancel", cancelBody(cashier, one[1], "105")), "PIN", "TotalAPagar");
+    er(await post("cancel", cancelBody(cashier, one[1], "105.00", { reason: "" })), "PIN", "Motivo");
+    er(await post("cancel", cancelBody(cashier, one[1], "105.00", { reason: "x".repeat(501) })), "PIN", "Motivo");
+    er(await post("cancel", cancelBody(cashier, one[1], "105.00", { verified: "2" })), "PIN", "DevolucionVerificada");
+    er(await post("cancel", `${cashier}|${randomUUID()}|${one[1]}|105.00|motivo|`), "PIN", "Parametros");
+    er(await post("cancel", `${cancelBody(cashier, one[1])}|de más`), "PIN", "Parametros");
+    er(await get("cancel", `p=${encodeURIComponent(`${cashier}|${randomUUID()}|${one[1]}|motivo||`)}|3.10`), "PIN", "TotalAPagar");
+    // A send that is not there; a send of another user, who is not told its amount; an amount that is not the one of the send.
+    er(await post("cancel", cancelBody(cashier, "ENV00000099")), "ENE", "ENV00000099");
+    er(await post("cancel", cancelBody(second, one[1])), "EDO", one[1]);
+    er(await post("cancel", cancelBody(second, one[1], "1.00")), "EDO", one[1]);
+    const refused = randomUUID();
+    er(await post("cancel", cancelBody(cashier, one[1], "104.99", { idOperacion: refused })), "MNC", one[1]);
+    // With cash no data of a refund come: the money leaves the box.
+    er(await post("cancel", cancelBody(cashier, one[1], "105.00", { reference: "DEV-1" })), "PIN", "ReferenciaDevolucion");
+    er(await post("cancel", cancelBody(cashier, one[1], "105.00", { verified: "1" })), "PIN", "DevolucionVerificada");
+    assert.equal(await cancellations(), 0, "a petition that is refused cancels nothing");
+    // The cancellation, with the idOperacion of the attempt that was refused (an idOperacion is used up only by an OK):
+    // the record of the send, cancelled, and what the sender paid leaves the box of who registered it.
+    const same = cancelBody(cashier, one[1], "105.00", { idOperacion: refused });
+    const cancelled = await post("cancel", same);
+    assert.equal(cancelled.length, 3); assert.equal(cancelled[0], "OK", cancelled.join("|"));
+    const row = fields(cancelled[2]);
+    assert.equal(row.length, 20); assert.deepEqual([row[0], row[1], row[5], row[14]], [one[0], one[1], "2", "105.00"]);
+    const saved = (await store.read()).remittances.transfers.find((transfer) => transfer.envioReference === one[1])!;
+    assert.deepEqual([saved.status, saved.cancelledBy, saved.cancelReason, saved.refund], ["cancelled", "demo-cashier", "El cliente desistió", undefined]);
+    assert.equal(await dollars("demo-cashier"), 0);
+    assert.ok((await store.read()).adminTools!.traces.some((trace) => trace.resource === "/cyp_cancel" && trace.resourceId === saved.id));
+    // The same petition again, because its answer was lost: the same answer, and nothing is given back twice.
+    assert.deepEqual((await post("cancel", same)).slice(2), cancelled.slice(2));
+    assert.deepEqual((await get("cancel", `p=${encodeURIComponent(same)}|3.0`)).slice(2), cancelled.slice(2));
+    assert.equal(await cancellations(), 1); assert.equal(await dollars("demo-cashier"), 0);
+    // Another attempt is not a repetition; the same idOperacion with other data is OPD.
+    er(await post("cancel", cancelBody(cashier, one[1])), "ENP", "2");
+    const reused = await post("cancel", cancelBody(cashier, one[1], "105.00", { idOperacion: refused, reason: "otro motivo" }));
+    er(reused, "OPD", one[1]); assert.match(reused[3], /no se canceló nada/);
+    // The idOperacion of a cancellation and the one of a send are apart, both ways: a send is never told that it was
+    // already registered because of a cancellation, and a cancellation is not refused because of a send.
+    const crossed = fields((await post("send", sendBody(cashier, { idOperacion: refused })))[2]);
+    assert.notEqual(crossed[1], one[1]);
+    assert.equal(fields((await post("cancel", cancelBody(cashier, crossed[1], "105.00", { idOperacion: sendOperation })))[2])[1], crossed[1]);
+    assert.equal((await post("send", sendBody(cashier, { idOperacion: sendOperation })))[2].split(";")[1], one[1], "the send of before, as it was registered");
+    assert.equal(await dollars("demo-cashier"), 0);
+    // Datos del Recibo brings the cancellation.
+    const detail = fields((await get("receipt", `${cashier}|${one[1]}`))[4]);
+    assert.match(detail[5], /^\d{14}$/); assert.deepEqual(detail.slice(6), ["El cliente desistió", ""]);
+    // A transfer is given back by the bank: its reference and the word of the user that it is done. Nothing leaves the
+    // box. With neither, PNV: it can be cancelled, and nothing has been given back yet.
+    const transfer = fields((await post("send", sendBody(cashier, { idForma_Pago: "3", Recibido: "", Referencia: "TRX-1", Banco: "Banco Popular", Verificado: "1" })))[2]);
+    er(await post("cancel", cancelBody(cashier, transfer[1])), "PNV");
+    er(await post("cancel", cancelBody(cashier, transfer[1], "105.00", { verified: "1" })), "PIN", "ReferenciaDevolucion");
+    const unverified = await post("cancel", cancelBody(cashier, transfer[1], "105.00", { reference: "DEV-77" }));
+    er(unverified, "PNV"); assert.match(unverified[3], /devolución/);
+    er(await post("cancel", cancelBody(cashier, transfer[1], "105.00", { reference: "DEV-77", verified: "0" })), "PNV");
+    assert.equal((await post("cancel", cancelBody(cashier, transfer[1], "105.00", { reference: "DEV-77", verified: "1" })))[0], "OK");
+    assert.equal((await store.read()).remittances.transfers.find((item) => item.envioReference === transfer[1])!.refund?.reference, "DEV-77");
+    assert.equal(await dollars("demo-cashier"), 0);
+    // A credit card: what the sender paid is the total with its surcharge.
+    const credit = fields((await post("send", `${sendBody(cashier, { idForma_Pago: "2", Recibido: "", Referencia: "AUT-1", Verificado: "1", TotalAPagar: "108.68" })}|1|Ana Pérez|4242`))[2]);
+    er(await post("cancel", cancelBody(cashier, credit[1], "105.00", { reference: "DEV-78", verified: "1" })), "MNC", credit[1]);
+    assert.equal(fields((await post("cancel", cancelBody(cashier, credit[1], "108.68", { reference: "DEV-78", verified: "1" })))[2])[14], "108.68");
+    // Administración cancels the send of another user, and the money leaves the box of who registered it. A send
+    // already delivered is not cancelled.
+    const two = fields((await post("send", sendBody(cashier)))[2]), three = fields((await post("send", sendBody(cashier)))[2]);
+    assert.equal(await dollars("demo-cashier"), 21_000);
+    assert.equal(fields((await post("cancel", cancelBody(boss, two[1])))[2])[5], "2");
+    assert.equal(await dollars("demo-cashier"), 10_500);
+    await store.transaction((draft) => {
+      const paid = draft.remittances.transfers.find((item) => item.envioReference === three[1])!;
+      paid.status = "paid"; paid.paidAt = new Date().toISOString(); paid.paidBy = "caja-2";
+    });
+    er(await post("cancel", cancelBody(cashier, three[1])), "ENP", "1");
+    // The box of who registered the send: with no funds for the refund, CSF; closed, CNA, also when the payment was
+    // not in cash and nothing would leave it. The Dato is the currency the sender paid in.
+    const cash = fields((await post("send", sendBody(second)))[2]);
+    const wired = fields((await post("send", sendBody(second, { idForma_Pago: "3", Recibido: "", Referencia: "TRX-2", Verificado: "1" })))[2]);
+    await store.transaction((draft) => {
+      const box = draft.remittances.cashSessions.find((item) => item.operatorId === "caja-2" && item.currency === "USD")!;
+      withdrawRemittanceCash(draft, admin, box.id, { amount: 10_000, note: "Retiro de prueba" });
+    });
+    er(await post("cancel", cancelBody(second, cash[1])), "CSF", "2");
+    await store.transaction((draft) => {
+      const box = draft.remittances.cashSessions.find((item) => item.operatorId === "caja-2" && item.currency === "USD")!;
+      closeRemittanceCash(draft, admin, box.id, cashBalance(draft, box).expected);
+    });
+    er(await post("cancel", cancelBody(second, cash[1])), "CNA", "2");
+    er(await post("cancel", cancelBody(second, wired[1])), "CNA", "2");
+    er(await post("cancel", cancelBody(second, wired[1], "105.00", { reference: "DEV-79", verified: "1" })), "CNA", "2");
+    // Supervision does not cancel.
+    er(await post("cancel", cancelBody(await login("supervisora@cyp.local"), three[1])), "SPE");
+    assert.equal(await cancellations(), 5);
+    // The repetition of a cancellation is answered with the box already closed.
+    await store.transaction((draft) => {
+      const box = draft.remittances.cashSessions.find((item) => item.operatorId === "demo-cashier" && item.currency === "USD")!;
+      closeRemittanceCash(draft, admin, box.id, cashBalance(draft, box).expected);
+    });
+    assert.deepEqual((await post("cancel", same)).slice(2), cancelled.slice(2));
+    assert.equal(await cancellations(), 5);
+  } finally { await app.close(); }
+});
+
+test("0.17: Cancelar Envío is for the user a send is in the name of, one that is not seen is ENE, and at the same time there is one winner", async () => {
+  const state = fixture(), now = new Date();
+  state.accounts.push(account("caja-2", "caja2@cyp.local", "cashier"),
+    customCashier("sin-cancelar", ["remittances.view", "remittances.create", "remittances.receipts"]));
+  openRemittanceCash(state, admin, { operatorId: "demo-cashier", currency: "DOP", openingAmount: 2_000_000 }, operators, now);
+  const { app, store, post, login } = await open(state);
+  const cancelBody = (token: string, numEnvio: string, change: { reference?: string; verified?: string; idOperacion?: string } = {}) =>
+    [token, change.idOperacion ?? randomUUID(), numEnvio, "105.00", "El cliente desistió", change.reference ?? "", change.verified ?? ""].join("|");
+  const sentBy = async (token: string) => fields((await post("send", sendBody(token)))[2])[1];
+  const saved = async (numEnvio: string) => (await store.read()).remittances.transfers.find((row) => row.envioReference === numEnvio)!;
+  const change = (numEnvio: string, values: Record<string, unknown>) => store.transaction((draft) => { Object.assign(draft.remittances.transfers.find((row) => row.envioReference === numEnvio)!, values); });
+  const box = async () => { const current = await store.read(); return cashBalance(current, current.remittances.cashSessions.find((cash) => cash.operatorId === "demo-cashier" && cash.currency === "USD")!).expected; };
+  try {
+    const cashier = await login(DEMO_CASHIER_EMAIL), second = await login("caja2@cyp.local"), boss = await login("admin@cyp.local");
+    // Administración registered it in the name of the Cajero: it is his to cancel, whoever registered it.
+    const named = await sentBy(cashier);
+    await change(named, { registeredBy: "demo-admin" });
+    assert.equal(fields((await post("cancel", cancelBody(cashier, named)))[2])[5], "2");
+    // Of another user: pending, he sees it in Entregas (EDO); delivered or cancelled by others, it is not there for him.
+    const other = await sentBy(cashier);
+    er(await post("cancel", cancelBody(second, other)), "EDO", other);
+    er(await post("cancel", cancelBody(second, named)), "ENE", named);
+    await change(other, { status: "paid", paidAt: now.toISOString(), paidBy: "demo-cashier" });
+    er(await post("cancel", cancelBody(second, other)), "ENE", other);
+    er(await post("cancel", cancelBody(cashier, other)), "ENP", "1");
+    er(await post("cancel", cancelBody(boss, other)), "ENP", "1");
+    // An old send with no payment saved is given back in cash, as in the web.
+    const old = await sentBy(cashier);
+    await change(old, { payment: undefined });
+    er(await post("cancel", cancelBody(cashier, old, { reference: "DEV-1", verified: "1" })), "PIN", "ReferenciaDevolucion");
+    const before = await box();
+    const record = fields((await post("cancel", cancelBody(cashier, old)))[2]);
+    assert.deepEqual([record[5], record[17]], ["2", ""]);
+    assert.equal(await box(), before - 10_500);
+    // Two equal petitions at the same time: the same answer, given back once.
+    const twice = await sentBy(cashier), start = await box(), petition = cancelBody(cashier, twice);
+    const [a, b] = await Promise.all([post("cancel", petition), post("cancel", petition)]);
+    assert.equal(a[0], "OK"); assert.deepEqual(b.slice(2), a.slice(2)); assert.equal(await box(), start - 10_500);
+    // Two attempts with their own idOperacion: one OK and one ENP.
+    const race = await sentBy(cashier);
+    const answers = await Promise.all([post("cancel", cancelBody(cashier, race)), post("cancel", cancelBody(cashier, race))]);
+    assert.deepEqual(answers.map((parts) => parts[0] === "OK" ? "OK" : `${parts[2]} ${parts[4]}`).sort(), ["ENP 2", "OK"]);
+    // A cancellation and a delivery: one of them, never both; the idOperacion of one says nothing to the other.
+    const both = await sentBy(cashier), shared = randomUUID();
+    const [cancelled, paid] = await Promise.all([post("cancel", cancelBody(cashier, both, { idOperacion: shared })), post("pay", `${cashier}|${shared}|${both}|5806.50`)]);
+    const winner = (await saved(both)).status;
+    assert.equal([cancelled, paid].filter((parts) => parts[0] === "OK").length, 1);
+    er(winner === "cancelled" ? paid : cancelled, "ENP", winner === "cancelled" ? "2" : "1");
+    // Permissions: by name too. A Cobrador cancels his own.
+    const mine = await sentBy(cashier);
+    er(await post("cancel", cancelBody(await login("sin-cancelar@cyp.local"), mine)), "SPE");
+    const collector = await login("collector@cyp.local");
+    er(await post("cancel", cancelBody(collector, mine)), "EDO", mine);
+    assert.equal(fields((await post("cancel", cancelBody(collector, await sentBy(collector))))[2])[5], "2");
   } finally { await app.close(); }
 });

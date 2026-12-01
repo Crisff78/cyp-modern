@@ -1,9 +1,9 @@
-// Plain-text protocol for the mobile application (docs/protocolo-cyp/Protocolo CYP 0.16.txt).
+// Plain-text protocol for the mobile application (docs/protocolo-cyp/Protocolo CYP 0.17.txt).
 // This file has no Fastify in it: how a petition is read, how an answer is written and which code an error gets.
 import { DomainError } from "./domain.js";
 
 export const PROTOCOL_COMMANDS = ["login", "logout", "clients", "client", "quote", "send", "recs", "pend", "pay", "currencies", "rates", "fees",
-  "cash", "cashopen", "cashclose", "cashadd", "receipt", "paid"] as const;
+  "cash", "cashopen", "cashclose", "cashadd", "receipt", "paid", "cancel"] as const;
 export type ProtocolCommand = (typeof PROTOCOL_COMMANDS)[number];
 /** The names of the parameters, as the document writes them; a PIN error names the one that is wrong. */
 export const PROTOCOL_PARAMETERS: Record<Exclude<ProtocolCommand, "login">, readonly string[]> = {
@@ -31,6 +31,9 @@ export const PROTOCOL_PARAMETERS: Record<Exclude<ProtocolCommand, "login">, read
   // Datos del Recibo and Envíos Entregados (0.16): they only read.
   receipt: ["idSesion", "NumEnvio"],
   paid: ["idSesion", "FechaInicial", "FechaFinal", "Pagina"],
+  // Cancelar Envío (0.17): always its seven data, the two of the refund empty when the payment was in cash. Its last
+  // datum is no amount: a datum left out and the version of the application never land on the TotalAPagar.
+  cancel: ["idSesion", "idOperacion", "NumEnvio", "TotalAPagar", "Motivo", "ReferenciaDevolucion", "DevolucionVerificada"],
 };
 export const PAGE_SIZE = 100;
 export const MAX_RECEIPT_DAYS = 31;
@@ -68,6 +71,7 @@ const MESSAGES: Record<string, string> = {
   MNC: "El monto no es el de ese envío. No se entregó nada",
   CSF: "Su Caja de Remesas no tiene fondos para esta entrega",
   ECI: "Su Caja de Remesas no está en el estado que pide esta operación. Consulte el Estado de la Caja",
+  EDO: "Ese envío está a nombre de otro usuario. Solo ese usuario o el Administrador puede cancelarlo",
 };
 export class ProtocolError extends Error {
   constructor(public code: string, message?: string, public dato = "") {
@@ -193,7 +197,7 @@ const VERSION = /^\d{1,3}(\.\d{1,3}){1,2}$/;
 export const isVersion = (value: string) => VERSION.test(value);
 /** The data a petition cannot go without. Whatever comes after them is optional. */
 const REQUIRED: Record<Exclude<ProtocolCommand, "login">, number> = { logout: 1, clients: 1, client: 2, quote: 4, send: 16, recs: 1, pend: 1, pay: 4, currencies: 1, rates: 1, fees: 1,
-  cash: 1, cashopen: 5, cashclose: 6, cashadd: 6, receipt: 2, paid: 1 };
+  cash: 1, cashopen: 5, cashclose: 6, cashadd: 6, receipt: 2, paid: 1, cancel: 7 };
 /**
  * The data without the version of the application, when it comes. It is always one datum more: it is taken away only
  * when the petition already has the data it cannot go without, so an amount in last place (100.00, written as a
@@ -213,7 +217,7 @@ export function assertOneLine(command: Exclude<ProtocolCommand, "login">, parts:
 const SEND_DATA = 16;
 // The petitions that write and carry always all their data (the ones that may be empty too): with another number of
 // them it is PIN, so the version of the application is always the datum after the last one.
-const FIXED_DATA: Partial<Record<ProtocolCommand, string>> = { cashopen: "Abrir Caja", cashclose: "Cerrar Caja", cashadd: "Entrega a Caja" };
+const FIXED_DATA: Partial<Record<ProtocolCommand, string>> = { cashopen: "Abrir Caja", cashclose: "Cerrar Caja", cashadd: "Entrega a Caja", cancel: "Cancelar Envío" };
 /** The parameters by their name; the ones left out are empty. More than the petition has is PIN. */
 export function namedParameters(command: Exclude<ProtocolCommand, "login">, parts: string[]) {
   const names = PROTOCOL_PARAMETERS[command];
