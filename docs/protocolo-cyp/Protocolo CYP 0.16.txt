@@ -1,6 +1,6 @@
 Protocolo de Intercambio de Datos (CyP)
 
- Versión: 0.15
+ Versión: 0.16
    Fecha: 01/12/2026
 
 
@@ -35,6 +35,7 @@ Cómo se hace un envío, paso a paso
     desde la aplicación (7). La central registra el envío y devuelve su
     número y el del recibo.
  5- Listado de Recibos: para ver los envíos que ya están registrados.
+    (NUEVO) Con Datos del Recibo (4.2) se imprime el recibo de un envío.
  6- Cerrar Sesión: cuando el usuario termina.
 
 
@@ -56,6 +57,8 @@ Cómo se entrega un envío, paso a paso
     destinatario, con dinero suficiente. (NUEVO) Desde la aplicación se
     puede abrir esa caja y entregarle efectivo (7).
  5- Solo cuando la central responde OK se le da el dinero al destinatario.
+    (NUEVO) Los envíos que el usuario ya entregó están en Envíos
+    Entregados (5.3).
 
 
 Palabras que usamos
@@ -434,8 +437,13 @@ Lo nuevo de esta versión
    (cashclose) y entregarle efectivo (cashadd). Estas no nos las pidió:
    las adelantamos para que no tenga que esperar por ellas. Si las
    necesita de otra forma, díganos (punto 13 del final).
- - Pagar con Tarjeta y abrir y cerrar la Caja de Remesas ya no están en
-   "No incluido en esta versión".
+ - Dos peticiones más que tampoco nos pidió: Datos del Recibo (receipt,
+   4.2), con lo que hace falta para imprimir el recibo de un envío, y
+   Envíos Entregados (paid, 5.3), con los envíos que el usuario ya
+   entregó.
+ - Pagar con Tarjeta, abrir y cerrar la Caja de Remesas, los datos del
+   recibo y los envíos entregados ya no están en "No incluido en esta
+   versión".
  - En las preguntas del final cambian la 1 y la 6, y hay un punto nuevo,
    el 13.
 
@@ -476,6 +484,7 @@ Funcionalidades
 ----------
 
 4.1- Listado de Recibos (recs)
+4.2- Datos del Recibo (receipt) (NUEVO)
 
 
 5- Entregas
@@ -483,6 +492,7 @@ Funcionalidades
 
 5.1- Envíos por Entregar (pend)
 5.2- Entregar Envío (pay)
+5.3- Envíos Entregados (paid) (NUEVO)
 
 
 6- Monedas y Tasas
@@ -1393,6 +1403,143 @@ Funcionalidades
  Del 1 al 19 de noviembre, entregados:  /cyp_recs?idSesion|20261101|20261119|1
 
 
+4.2- Datos del Recibo (NUEVO)
+-----------------------------
+
+ (NUEVO: toda esta sección es nueva. La adelantamos nosotros, sin que
+ usted la pidiera: vea el punto 13 del final.)
+
+ Para qué sirve: trae lo que hace falta para imprimir desde la aplicación
+ el recibo de un envío, el de quien envía o el de quien recibe.
+
+ Pet: /cyp_receipt?idSesion|NumEnvio
+
+ Res: OK|FechayHora|Envio|Empresa|Detalle
+      ER|FechayHora|Código|Mensaje|Dato
+
+ Qué se manda:
+
+ NumEnvio: El número del envío (ENV y 8 cifras), como viene en su
+           registro.
+
+ Qué devuelve:
+
+ Envio: El registro del envío con sus 20 datos, igual que en el Listado de
+        Recibos (4.1).
+
+ Empresa: Nombre;Eslogan;Direccion;Telefono;RNC;NotaPie
+
+          Los datos de la empresa para la cabecera y el pie del recibo.
+          Son los que tenía la central cuando se registró el envío.
+          Cualquiera puede venir vacío. Si el Nombre viene vacío, el
+          recibo no lleva nombre de empresa.
+
+ Detalle: CodigoRemitente;DireccionDestinatario;CargoEntrega;
+          idTipoTarjeta;RegistradoPor;Fecha_Cancelacion;
+          MotivoCancelacion;ReferenciaDevolucion
+
+ CodigoRemitente: El Codigo del cliente que envía.
+
+ DireccionDestinatario: La dirección del destinatario, la que se guardó
+                        con el envío. Puede venir vacía.
+
+ CargoEntrega: Lo que se le descontó al destinatario, en la moneda de
+               destino. Si no hubo, viene 0.00
+
+ idTipoTarjeta: 1 - Crédito
+                2 - Débito
+                Viene vacío si el pago no fue con tarjeta.
+
+ RegistradoPor: El nombre del usuario que registró el envío. Puede venir
+                vacío (la central imprime entonces una raya).
+
+ Fecha_Cancelacion: Si el envío está cancelado, la fecha y la hora en que
+                    se canceló (YYYYMMDDHHMMSS). Si no, vacía.
+
+ MotivoCancelacion: El motivo de la cancelación. Si no, vacío.
+
+ ReferenciaDevolucion: La referencia de la devolución al remitente, cuando
+                       el pago no fue en efectivo. Si no, vacía.
+
+ Errores propios:
+
+ ENE - Envío No Encontrado: no hay ningún envío con ese NumEnvio, o el
+       usuario no lo puede ver. El Dato es el NumEnvio.
+ PIN - El NumEnvio falta o no viene como se indica.
+
+ A tener en cuenta:
+
+ 1- La puede pedir el usuario que ve ese envío: el que lo registró, el que
+    lo entregó y, mientras esté pendiente, cualquiera que pueda entregar.
+ 2- No trae ningún dato del pago que el recibo no imprima: ni la
+    Referencia, ni el Banco, ni el Titular ni los dígitos de la tarjeta.
+ 3- En los textos (Direccion, Eslogan, NotaPie, MotivoCancelacion y los
+    demás), los caracteres | ! ; @ y los saltos de línea llegan como
+    espacios.
+ 4- El logo de la empresa no viene.
+
+ Así imprime la central cada recibo, por si quiere que el de su aplicación
+ salga igual. Los textos fijos son los que van delante de los dos puntos.
+
+ - Las fechas las imprime así: 19/11/26 09:30 a.m.
+ - Los importes, con el código de la moneda delante y coma en los miles:
+   USD 1,234.56
+ - Donde un dato viene vacío imprime "No registrado" (en la Dirección,
+   "No registrada").
+ - El recibo de la central lleva además el logo de la empresa.
+
+ Cabecera, en los dos recibos:
+
+   Nombre
+   Eslogan
+   Direccion
+   Tel. Telefono / RNC: RNC
+   (una línea de guiones)
+
+ Recibo de quien envía. Título: RECIBO DE ENVIO
+
+   Fecha: la Fecha del registro (dato 5)
+   Envío: NumEnvio (dato 2)
+   Cód. Operación: CodOperacion (dato 4)
+   Remitente: Remitente (dato 8)
+   Código del Cliente: CodigoRemitente
+   Destinatario: Destinatario (dato 10)
+   Teléfono: Telefono (dato 11)
+   Dirección: DireccionDestinatario
+   (título) Importes del envío
+   Monto a enviar: MontoAEnviar (dato 13), en la moneda de origen
+   Total pagado por el remitente: TotalAPagar (dato 15)
+   Cargo de entrega: CargoEntrega, en la moneda de destino (esta línea
+     solo va si es más de 0.00)
+   Recibe el destinatario: MontoARecibir (dato 17), en la moneda de
+     destino
+   Forma pago del remitente: Efectivo, Transferencia o Depósito; con
+     tarjeta, TC (crédito) o TD (débito)
+   Si está cancelado, con el título Cancelación:
+     Fecha: Fecha_Cancelacion
+     Motivo: MotivoCancelacion
+     Referencia de devolución: ReferenciaDevolucion (solo si la hay)
+   Recibido por: ____________________________
+   Registrado por: RegistradoPor
+   Nota: NotaPie
+
+ Recibo de quien recibe. Título: RECIBO DE RECEPCIÓN
+
+   Igual que el de quien envía, sin estas tres líneas: Código del
+   Cliente, Total pagado por el remitente y Forma pago del remitente.
+   Tampoco lleva el título Importes del envío.
+
+ Ejemplo:
+
+ Pet: /cyp_receipt?idSesion|ENV00000048
+
+ Res: OK|20261201100000|c2a4e6f8-1b3d-4f5a-9c7e-0a1b2c3d4e5f;ENV00000048;REC00000048;AD0B35A22F305CA2;20261119093005;0;31;Juan Pérez;47;Ana Pérez;8295550111;2;100.00;5.00;105.00;1;5806.50;1;;40212345678|Remesas Ejemplo SRL;Rápido y seguro;Av. Principal 10, Local 2;809-555-0100;1-01-00000-1;Guarde su recibo|CLI00000031;Calle 5 #12, Santiago;118.50;;María López;;;
+
+ (El envío es el del ejemplo de 4.1. En el Detalle, el idTipoTarjeta viene
+ vacío porque se pagó en efectivo, y los tres últimos datos vienen vacíos
+ porque no está cancelado.)
+
+
 
 5- Entregas
 ===========
@@ -1615,7 +1762,8 @@ Funcionalidades
     partes.
  6- Guarde la respuesta OK: es el comprobante de la entrega. Un Cajero,
     después de entregar un envío, ya no lo recibe en Envíos por Entregar
-    ni, si no lo registró él, en el Listado de Recibos.
+    ni, si no lo registró él, en el Listado de Recibos. (NUEVO) Lo recibe
+    en Envíos Entregados (5.3).
  7- La central comprueba en este orden: la sesión y el permiso (SNE, SNA,
     SPE), que los datos vengan bien escritos (PIN), el idOperacion (OK u
     OPD), que el envío exista (ENE), el monto (MNC), que siga pendiente
@@ -1639,6 +1787,66 @@ Funcionalidades
  Si el usuario no tiene abierta hoy su caja de pesos:
 
  Res: ER|20261119101500|CNA|No tiene abierta hoy su Caja de Remesas en DOP|1
+
+
+5.3- Envíos Entregados (NUEVO)
+------------------------------
+
+ (NUEVO: toda esta sección es nueva. La adelantamos nosotros, sin que
+ usted la pidiera: vea el punto 13 del final.)
+
+ Para qué sirve: trae los envíos que ya se entregaron, entre dos fechas.
+ Un Cajero recibe los que entregó él.
+
+ Pet: /cyp_paid?idSesion[|FechaInicial[|FechaFinal[|Pagina]]]
+
+ Res: OK|FechayHora|HayMas|Envios
+      ER|FechayHora|Código|Mensaje|Dato
+
+ Qué se manda:
+
+ FechaInicial, FechaFinal: Formato YYYYMMDD. Son fechas de ENTREGA (la
+                           Fecha_Pago del registro), no de cuando se
+                           registró el envío. Valen las reglas del Listado
+                           de Recibos: sin FechaInicial se asume hoy; sin
+                           FechaFinal, la misma FechaInicial; y entre las
+                           dos puede haber 31 días como máximo.
+
+ Pagina: El número de página, empezando por 1. Si no se manda se asume 1.
+         Cada página trae 100 envíos como máximo.
+
+ Qué devuelve:
+
+ HayMas: 1 - Quedan más envíos (pedir la página siguiente)
+         0 - No quedan más
+
+ Envios: Envio1!Envio2!...!EnvioN, cada uno con los 20 datos del registro
+         del Listado de Recibos (4.1). Todos vienen con el idEstado en 1 y
+         con su Fecha_Pago.
+
+ Errores propios:
+
+ RNE - No hay ningún envío entregado que mostrar. No es un fallo: su
+       aplicación muestra la lista vacía.
+ PIN - Una fecha o la Pagina no vienen como se indica.
+
+ A tener en cuenta:
+
+ 1- Vienen ordenados del entregado más recientemente al más antiguo.
+ 2- La puede pedir quien puede entregar (PuedeEntregar) y quien puede ver
+    las entregas. Un Cajero recibe los envíos que entregó él; el
+    Administrador y el Supervisor, los de todos; un Cobrador, los de los
+    destinatarios de su ruta, los haya entregado quien los haya entregado.
+ 3- OJO: aquí la Pagina es el cuarto dato; en el Listado de Recibos es el
+    quinto.
+
+ Ejemplo (los que el usuario entregó hoy):
+
+ Pet: /cyp_paid?idSesion
+
+ Res: OK|20261201120000|0|c2a4e6f8-1b3d-4f5a-9c7e-0a1b2c3d4e5f;ENV00000048;REC00000048;AD0B35A22F305CA2;20261119093005;1;31;Juan Pérez;47;Ana Pérez;8295550111;2;100.00;5.00;105.00;1;5806.50;1;20261201101500;40212345678
+
+ Los entregados del 1 al 19 de noviembre:  /cyp_paid?idSesion|20261101|20261119
 
 
 6- Monedas y Tasas
@@ -2204,7 +2412,8 @@ Errores
  De las entregas:
 
  ENE - Envío No Encontrado: no hay ningún envío con ese NumEnvio, o el
-       usuario no lo puede ver.
+       usuario no lo puede ver. (NUEVO) Puede venir también en Datos del
+       Recibo.
  ENP - Envío No Pendiente: ya está entregado (Dato 1) o cancelado (Dato 2).
  MNC - Monto No Coincide: el MontoARecibir no es el de ese envío. No se
        entregó nada.
@@ -2226,7 +2435,7 @@ Errores
  De los recibos:
 
  RNE - Recibo No Encontrado (ningún recibo que mostrar en el listado, o
-       ningún envío por entregar).
+       ningún envío por entregar o (NUEVO) entregado).
 
 
 
@@ -2236,9 +2445,6 @@ No incluido en esta versión
  Esto todavía no se puede hacer desde la aplicación; se sigue haciendo en
 la central:
 
- - Pedir los datos completos de un recibo, para imprimirlo desde la
-   aplicación: ni el de quien envía ni el de quien recibe.
- - Ver los envíos que el usuario ya entregó.
  - Cancelar un envío.
  - Crear (registrar) un cliente nuevo.
  - Sacar efectivo de la Caja de Remesas sin cerrarla, y ver sus
@@ -2265,8 +2471,8 @@ una versión nueva de este documento.
 
  1- PlugIn y comandos: pusimos "cyp" y los comandos de este documento
     (login, logout, clients, client, quote, send, recs, pend, pay,
-    currencies, rates y, (NUEVO), fees, cash, cashopen, cashclose y
-    cashadd). ¿Tiene usted alguna regla para
+    currencies, rates y, (NUEVO), fees, cash, cashopen, cashclose,
+    cashadd, receipt y paid). ¿Tiene usted alguna regla para
     nombrarlos, o prefiere otros nombres? Si no, se quedan estos.
 
  2- Versión: su aplicación manda un número al final de la petición
@@ -2326,8 +2532,9 @@ una versión nueva de este documento.
  12- idOperacion: en LSAN no existe. ¿Puede su aplicación generarlo,
      guardarlo y repetirlo cuando no llegue la respuesta?
 
- 13- (NUEVO) Caja de Remesas (sección 7): esas cuatro peticiones no nos
-     las pidió usted; las adelantamos. ¿Le sirven así? Si las quiere de
-     otra forma (otros nombres, otros datos u otro orden), díganos antes
-     de programarlas en su aplicación: mientras no las confirme, las
-     podemos cambiar.
+ 13- (NUEVO) Peticiones adelantadas: las de la Caja de Remesas (sección
+     7), Datos del Recibo (4.2) y Envíos Entregados (5.3) no nos las
+     pidió usted; las adelantamos. ¿Le sirven así? Si las quiere de otra
+     forma (otros nombres, otros datos u otro orden), díganos antes de
+     programarlas en su aplicación: mientras no las confirme, las podemos
+     cambiar.

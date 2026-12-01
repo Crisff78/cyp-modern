@@ -1,10 +1,10 @@
-# Protocolo de texto plano para la aplicación móvil (CYP 0.15)
+# Protocolo de texto plano para la aplicación móvil (CYP 0.16)
 
-Dieciséis peticiones `/cyp_*` que responden en texto plano, separadas por `|`, para que una aplicación móvil hecha por
+Dieciocho peticiones `/cyp_*` que responden en texto plano, separadas por `|`, para que una aplicación móvil hecha por
 otro equipo haga Envíos de Dinero contra CyP y los entregue. Orden de Rardiel del 2026-11-19: «Programalo y deja todo
 listo».
 
-- **El contrato** es [`protocolo-cyp/Protocolo CYP 0.15.txt`](<protocolo-cyp/Protocolo CYP 0.15.txt>): es el documento
+- **El contrato** es [`protocolo-cyp/Protocolo CYP 0.16.txt`](<protocolo-cyp/Protocolo CYP 0.16.txt>): es el documento
   que se le envía a quien programa la aplicación. Si el servidor y ese documento no coinciden, hay un fallo: se
   arregla el servidor o se envía una versión nueva del documento, nunca se deja pasar. El documento describe solo
   lo que existe hoy: no cuenta lo que se cambió o se quitó. Lo nuevo desde la última versión que tiene esa persona
@@ -23,9 +23,10 @@ listo».
   `designs/2026-11-26-listado-identificacion/`; la 0.11 (el `idMoneda` como número), en
   `designs/2026-11-26-moneda-numero/`; la 0.12 (`-1` en Tasas Vigentes), en `designs/2026-11-27-tasas-menos-uno/`; y la
   0.13 (pago con tarjeta y porcentajes), en `designs/2026-11-27-tarjeta-y-porcentajes/`; y la 0.14 (los porcentajes al
-  iniciar sesión), en `designs/2026-11-27-porcentajes-inicio-sesion/`; y la 0.15 (la Caja de Remesas), la primera de
-  cuatro entregas que se adelantan a lo que la otra parte pedirá, en `designs/2026-12-01-protocolo-adelantado/`. La
-  0.13 y la 0.14 no le llegaron: el documento marca con `(NUEVO)` lo nuevo desde la 0.12.
+  iniciar sesión), en `designs/2026-11-27-porcentajes-inicio-sesion/`; y la 0.15 (la Caja de Remesas) y la 0.16 (los
+  datos del recibo y los envíos entregados), las dos primeras de cuatro entregas que se adelantan a lo que la otra
+  parte pedirá, en `designs/2026-12-01-protocolo-adelantado/`. La 0.13 y las siguientes no le llegaron: el documento
+  marca con `(NUEVO)` lo nuevo desde la 0.12.
 
 ## Dónde está cada cosa
 
@@ -86,6 +87,19 @@ No hay reglas del negocio nuevas ni migración. Lo propio del protocolo es su `i
     `idempotency` es propia (`cyp:usuario:cash:idOperacion`), aparte de las de los envíos, y guarda la caja que tocó.
   - **Un solo código nuevo, `ECI`**, con el `idEstadoCaja` de esa moneda en el Dato: la aplicación vuelve a pedir
     Estado de la Caja. Un monto que no es el que la central espera es `MNC`, con ese monto en el Dato.
+- **Datos del Recibo y Envíos Entregados (0.16).** La segunda entrega adelantada; solo leen.
+  - **`receipt`** responde el registro del envío, la empresa de su recibo y lo que los recibos de papel de la central
+    llevan y el registro no trae (`Detalle`).
+    - Lo pide quien ve ese envío por `canSeeOutgoing` o `canSeeReceipt`, con su estado real: nunca con
+      `deliverableByReference`, que lo da por pendiente.
+    - Sirve cualquiera de los dos permisos, `remittances.view` o `remittances.receipts`. Solo un rechazo hace probar
+      el otro; cualquier otro fallo sale tal cual.
+    - No trae nada del pago que el papel no imprima.
+  - **La empresa** se elige como la elige la web (`remittanceReceipt`, en `shared/remittances/receipt.ts`, que el
+    servidor no puede importar): los datos guardados en el envío, y los de hoy solo si el envío no tiene o están sin
+    configurar y los de hoy sí. La regla está escrita otra vez en `issuerRecord`; una prueba la compara con la web.
+  - **`paid`** lista los entregados que la cuenta ve en Entregas de dinero, por el día de la entrega. Comparte con
+    `recs` las reglas de fechas (`dateRangeOf`).
 - **Sesión.** Desde la 0.5, `idSesion` son 32 caracteres hexadecimales en mayúsculas: el `id` de su fila de
   `auth_sessions`, cifrado en un bloque AES-256 (`text-protocol-session.ts`). Ese `id` se ve en Administración y en las
   trazas, así que por sí solo no abre nada. La clave sale de `JWT_SECRET` y de `authVersion`: cambiar `JWT_SECRET`,
@@ -335,8 +349,11 @@ Hoy esto solo corre en la central de pruebas, con datos ficticios. Antes de pone
     la Caja y Cerrar Caja. Si los usuarios de la aplicación van a ser Cobradores, alguien les abre la caja en la central.
   - **Una Entrega a Caja mal escrita no se deshace desde la aplicación**, y lo que se descarga al cerrar lo declara el
     propio usuario, como en la web.
-- **Lo que no hay.** La aplicación no puede ver lo que el usuario ya entregó (solo la respuesta de cada entrega), ni
-  imprimir el recibo de quien recibe, ni sacar efectivo de la caja sin cerrarla. Una entrega no se
+- **El recibo desde la aplicación (0.16).** La aplicación arma el recibo ella misma con los datos de `receipt`: si la
+  central cambia su recibo, el de la aplicación no cambia solo. La regla de qué datos de la empresa van está escrita
+  dos veces (web y servidor), y una prueba avisa si dejan de coincidir.
+- **Lo que no hay.** La aplicación no puede sacar efectivo de la caja sin cerrarla, cancelar un envío ni crear un
+  cliente. Una entrega no se
   deshace (la central no tiene «anular una entrega»), y la central no guarda qué documento enseñó quien recibió. Si
   entre una página y otra de `pend` se entrega un envío, la página siguiente se salta una fila.
 
