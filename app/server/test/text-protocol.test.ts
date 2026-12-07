@@ -363,7 +363,6 @@ test("send: each error of the document, and a failed attempt leaves the idOperac
     const send = (change: Partial<Send> = {}, session = token) => post("send", sendBody(session, change));
     er(await post("send", sendBody(token).split("|").slice(0, 15).join("|")), "PIN", "Parametros");
     er(await post("send", `${sendBody(token)}|`), "PIN", "Parametros");
-    er(await send({ idOperacion: "corto" }), "PIN", "idOperacion");
     er(await send({ idOperacion: "con espacios y más" }), "PIN", "idOperacion");
     er(await send({ idRemitente: "" }), "PIN", "idRemitente");
     er(await send({ idMonedaDestino: "PESO" }), "PIN", "idMonedaDestino");
@@ -804,7 +803,7 @@ test("pend and pay 0.7: the pending sends an account may deliver, and a delivery
     const paidEvents = async () => (await store.read()).remittances.events.filter((event) => event.type === "paid").length;
     er(await post("pay", payBody(supervisor, "ENV00000001")), "SPE");
     // Entregar Envío: what is written wrong, a send that is not there and an amount that is not the one of the send.
-    er(await post("pay", `${second}||ENV00000001|5806.50`), "PIN", "idOperacion");
+    er(await post("pay", `${second}|con espacio|ENV00000001|5806.50`), "PIN", "idOperacion");
     er(await post("pay", payBody(second, "")), "PIN", "NumEnvio");
     er(await post("pay", payBody(second, "env00000001")), "PIN", "NumEnvio");
     er(await post("pay", payBody(second, "ENV00000001", "5806,50")), "PIN", "MontoARecibir");
@@ -1298,7 +1297,7 @@ test("0.15: Abrir Caja opens the box of today once, with the amount the central 
     // What is written wrong. Always 5 data; an amount left out and the version after it never make an opening.
     er(await post("cashopen", `${second}|${randomUUID()}|0.00|3`), "PIN", "Parametros");
     er(await post("cashopen", `${openBody(second, "0.00", "3")}|de más`), "PIN", "Parametros");
-    er(await post("cashopen", openBody(second, "0.00", "3", "")), "PIN", "idOperacion");
+    er(await post("cashopen", openBody(second, "0.00", "3", "con espacio")), "PIN", "idOperacion");
     er(await post("cashopen", openBody(second, "5", "3")), "PIN", "MontoApertura");
     er(await post("cashopen", openBody(second, "", "3")), "PIN", "MontoApertura");
     er(await post("cashopen", openBody(second, "0.00", "9")), "PIN", "idMoneda");
@@ -1359,7 +1358,7 @@ test("0.15: Cerrar Caja closes the box it names by its Fecha and no other, with 
     // What is written wrong. Always 6 data; a discharge left out and the version after it never make a discharge.
     er(await post("cashclose", `${cashier}|${randomUUID()}|150.00|0.00|3`), "PIN", "Parametros");
     er(await post("cashclose", `${closeBody(cashier, "150.00", "0.00", "3", today)}|de más`), "PIN", "Parametros");
-    er(await post("cashclose", closeBody(cashier, "150.00", "0.00", "3", today, "")), "PIN", "idOperacion");
+    er(await post("cashclose", closeBody(cashier, "150.00", "0.00", "3", today, "con espacio")), "PIN", "idOperacion");
     er(await post("cashclose", closeBody(cashier, "150", "0.00", "3", today)), "PIN", "MontoContado");
     er(await post("cashclose", closeBody(cashier, "150.00", "", "3", today)), "PIN", "MontoDescargo");
     er(await post("cashclose", closeBody(cashier, "150.00", "0.00", "9", today)), "PIN", "idMoneda");
@@ -1412,7 +1411,7 @@ test("0.15: Entrega a Caja gives cash to the open box of today once, and with it
     // out never lands on the amount.
     er(await post("cashadd", `${cashier}|${randomUUID()}|10.00||2`), "PIN", "Parametros");
     er(await post("cashadd", `${addBody(cashier, "10.00", "2", "nota")}|de más`), "PIN", "Parametros");
-    er(await post("cashadd", addBody(cashier, "10.00", "2", "", "")), "PIN", "idOperacion");
+    er(await post("cashadd", addBody(cashier, "10.00", "2", "", "con espacio")), "PIN", "idOperacion");
     er(await post("cashadd", addBody(cashier, "10", "2")), "PIN", "Monto");
     er(await post("cashadd", addBody(cashier, "10.00", "9")), "PIN", "idMoneda");
     er(await post("cashadd", addBody(cashier, "10.00", "2", "x".repeat(501))), "PIN", "Nota");
@@ -1609,7 +1608,7 @@ test("0.17: Cancelar Envío cancels a pending send once, gives back what its sen
     const one = fields((await post("send", sendBody(cashier, { idOperacion: sendOperation })))[2]);
     assert.equal(await dollars("demo-cashier"), 10_500);
     // What is written wrong. Always seven data, and a reason; a datum left out and the version after it never make a total.
-    er(await post("cancel", cancelBody(cashier, one[1], "105.00", { idOperacion: "" })), "PIN", "idOperacion");
+    er(await post("cancel", cancelBody(cashier, one[1], "105.00", { idOperacion: "con espacio" })), "PIN", "idOperacion");
     er(await post("cancel", cancelBody(cashier, "env00000001")), "PIN", "NumEnvio");
     er(await post("cancel", cancelBody(cashier, one[1], "105")), "PIN", "TotalAPagar");
     er(await post("cancel", cancelBody(cashier, one[1], "105.00", { reason: "" })), "PIN", "Motivo");
@@ -1807,7 +1806,7 @@ test("0.18: Nuevo Cliente saves a client once, with the rules of the web, and on
     const start = await counts();
     // What is written wrong: the first datum of the petition that is wrong, and nothing is left behind.
     for (const [change, dato] of [
-      [{ idOperacion: "" }, "idOperacion"], [{ idOperacion: "corta" }, "idOperacion"],
+      [{ idOperacion: "con espacio" }, "idOperacion"], [{ idOperacion: "x".repeat(65) }, "idOperacion"],
       [{ Nombre: "" }, "Nombre"], [{ Nombre: "12345" }, "Nombre"], [{ Nombre: "x".repeat(161) }, "Nombre"],
       [{ Identificacion: "" }, "Identificacion"], [{ Identificacion: "---" }, "Identificacion"], [{ Identificacion: "001#234" }, "Identificacion"], [{ Identificacion: "1".repeat(81) }, "Identificacion"],
       [{ Identificacion: "INT00000031" }, "Identificacion"], [{ Identificacion: "cli-0000 0012" }, "Identificacion"],
@@ -1902,5 +1901,120 @@ test("0.18: Nuevo Cliente at the same time and by a collector: one record per c�
     er(await post("newclient", body(collector, randomUUID(), "AA-400", "route-1")), "CYE", far);
     er(await get("client", `${collector}|${far}|0`), "CFR", far);
     assert.equal((await get("client", `${collector}|${far}|1`))[0], "OK");
+  } finally { await app.close(); }
+});
+
+// The idOperacion may be left out (0.19): the application asked the central not to take it into account.
+test("0.19: Registrar Envío without an idOperacion (empty or shorter than 8) registers each time; from 8 on it is a key with its form", async () => {
+  const { app, store, post, get, login } = await open();
+  const sends = async () => (await store.read()).remittances.transfers.length;
+  const keys = async () => (await store.read()).idempotency.length;
+  try {
+    const cashier = await login(DEMO_CASHIER_EMAIL), start = await sends(), rows = await keys();
+    // Empty, the 999 the application sent, and seven characters: not taken into account, and no row is kept.
+    const first = fields((await post("send", sendBody(cashier, { idOperacion: "" })))[2])[1];
+    const again = fields((await post("send", sendBody(cashier, { idOperacion: "" })))[2])[1];
+    assert.notEqual(first, again, "the same petition again is another send: nothing tells it apart");
+    for (const short of ["999", "1234567", " 99 "]) assert.equal((await post("send", sendBody(cashier, { idOperacion: short })))[0], "OK", short);
+    assert.equal(await sends(), start + 5); assert.equal(await keys(), rows);
+    // As the application sends it, by GET with p= and the version: the place of the idOperacion stays, empty.
+    const byGet = await get("send", `p=${encodeURIComponent(sendBody(cashier, { idOperacion: "" }))}|3.0`);
+    assert.equal(byGet[0], "OK", byGet.join("|"));
+    // Without the place (15 data) the data move one to the left, and a datum out of its place is PIN, never a send.
+    const fifteen = sendBody(cashier).split("|").filter((_value, index) => index !== 1).join("|");
+    er(await get("send", `p=${encodeURIComponent(fifteen)}|3.0`), "PIN", "idMonedaDestino");
+    assert.equal(await sends(), start + 6);
+    // From 8 characters on it is a key: the same petition answers the same send, other data OPD with its NumEnvio.
+    const eight = sendBody(cashier, { idOperacion: "12345678" });
+    const kept = fields((await post("send", eight))[2])[1];
+    assert.equal(fields((await post("send", eight))[2])[1], kept);
+    er(await post("send", sendBody(cashier, { idOperacion: "12345678", Nota: "otro envío" })), "OPD", kept);
+    // A fixed value of 8 or more is a key too: a second send with it is not registered (what the contract warns of).
+    const fixed = fields((await post("send", sendBody(cashier, { idOperacion: "00000000", idDestinatario: "cli-2" })))[2])[1];
+    er(await post("send", sendBody(cashier, { idOperacion: "00000000", idDestinatario: "cli-3" })), "OPD", fixed);
+    assert.equal((await post("send", sendBody(cashier, { idOperacion: "a".repeat(64) })))[0], "OK");
+    assert.equal(await sends(), start + 9);
+    // One meant as a key that does not have the form is never dropped without a word: PIN, and nothing is registered.
+    for (const wrong of ["a".repeat(65), "abc_defgh", "añoañoaño", "con espacio"]) er(await post("send", sendBody(cashier, { idOperacion: wrong })), "PIN", "idOperacion");
+    // A line break is PIN in any datum, before the rule of the idOperacion, short or long.
+    for (const broken of ["99\n", "1234567\n8"]) er(await post("send", sendBody(cashier, { idOperacion: broken })), "PIN", "idOperacion");
+    assert.equal(await sends(), start + 9);
+  } finally { await app.close(); }
+});
+
+test("0.19: Entregar and Cancelar without an idOperacion: the same petition a moment later gets OK with the record and nothing moves twice; anything else ENP", async () => {
+  const state = fixture(), now = new Date();
+  state.accounts.push(account("caja-2", "caja2@cyp.local", "cashier"));
+  for (const operatorId of ["demo-cashier", "caja-2"]) openRemittanceCash(state, admin, { operatorId, currency: "DOP", openingAmount: 2_000_000 }, operators, now);
+  const { app, store, post, login } = await open(state);
+  const events = async (type: string) => (await store.read()).remittances.events.filter((event) => event.type === type).length;
+  const webToken = async (email: string) => (await app.inject({ method: "POST", url: "/api/auth/login", payload: { email, password: DEMO_PASSWORD } })).json().token as string;
+  const balance = async (operatorId: string, currency: string) => {
+    const current = await store.read();
+    return cashBalance(current, current.remittances.cashSessions.find((cash) => cash.operatorId === operatorId && cash.currency === currency)!).expected;
+  };
+  try {
+    const cashier = await login(DEMO_CASHIER_EMAIL), second = await login("caja2@cyp.local"), boss = await login("admin@cyp.local");
+    const rows = (await store.read()).idempotency.length;
+    const one = fields((await post("send", sendBody(cashier, { idOperacion: "", idDestinatario: "cli-2" })))[2]);
+    // Entregar Envío with the 999 of the application: delivered once; the same again (an answer that was lost) is OK
+    // with the same record, and the box gives nothing more.
+    const delivered = await post("pay", `${second}|999|${one[1]}|5806.50`);
+    assert.equal(delivered[0], "OK", delivered.join("|"));
+    assert.equal(fields(delivered[2])[5], "1", "delivered");
+    const afterOne = await balance("caja-2", "DOP");
+    const repeated = await post("pay", `${second}||${one[1]}|5806.50`);
+    assert.deepEqual(fields(repeated[2]), fields(delivered[2]));
+    assert.equal(await balance("caja-2", "DOP"), afterOne); assert.equal(await events("paid"), 1);
+    // Another user without a key, or the same user with a new key: ENP, so the money is not given (it was another operation).
+    er(await post("pay", `${cashier}||${one[1]}|5806.50`), "ENP", "1");
+    er(await post("pay", `${second}|${randomUUID()}|${one[1]}|5806.50`), "ENP", "1");
+    er(await post("pay", `${second}||${one[1]}|5806.00`), "MNC", one[1]);
+    // Cancelar Envío without a key: once; the same user again gets the record; Administración, ENP with 2.
+    const two = fields((await post("send", sendBody(cashier, { idOperacion: "" })))[2]);
+    const dollars = await balance("demo-cashier", "USD");
+    const cancelled = await post("cancel", [cashier, "", two[1], "105.00", "El cliente desistió", "", ""].join("|"));
+    assert.equal(cancelled[0], "OK", cancelled.join("|"));
+    assert.equal(fields(cancelled[2])[5], "2", "cancelled");
+    const twice = await post("cancel", [cashier, "999", two[1], "105.00", "El cliente desistió", "", ""].join("|"));
+    assert.deepEqual(fields(twice[2]), fields(cancelled[2]));
+    er(await post("cancel", [cashier, "", two[1], "104.99", "El cliente desistió", "", ""].join("|")), "MNC", two[1]);
+    assert.equal(await events("cancelled"), 1); assert.equal(await balance("demo-cashier", "USD"), dollars - 10_500, "given back once");
+    er(await post("cancel", [boss, "", two[1], "105.00", "Otra vez", "", ""].join("|")), "ENP", "2");
+    // A keyless delivery and a keyless cancellation keep a row each, by the send, with nothing of a person.
+    assert.equal((await store.read()).idempotency.length, rows + 2);
+    // A delivery made with a key, in the web or long before is not the petition again: ENP, and the money is not given.
+    const three = fields((await post("send", sendBody(cashier, { idOperacion: "", idDestinatario: "cli-2" })))[2]);
+    assert.equal((await post("pay", `${second}|${randomUUID()}|${three[1]}|5806.50`))[0], "OK");
+    er(await post("pay", `${second}||${three[1]}|5806.50`), "ENP", "1");
+    const four = fields((await post("send", sendBody(cashier, { idOperacion: "", idDestinatario: "cli-2" })))[2]);
+    const web = await app.inject({ method: "POST", url: `/api/envios/${four[0]}/pagar`, payload: {}, headers: { authorization: `Bearer ${await webToken("caja2@cyp.local")}`, "idempotency-key": randomUUID() } });
+    assert.equal(web.statusCode, 200, web.body);
+    er(await post("pay", `${second}||${four[1]}|5806.50`), "ENP", "1");
+    await store.transaction((current) => { for (const row of current.idempotency) if (row.id.includes(":sin-clave:")) row.createdAt = new Date(Date.now() - 16 * 60_000).toISOString(); });
+    er(await post("pay", `${second}||${one[1]}|5806.50`), "ENP", "1");
+    er(await post("cancel", [cashier, "", two[1], "105.00", "El cliente desistió", "", ""].join("|")), "ENP", "2");
+  } finally { await app.close(); }
+});
+
+test("0.19: the box and a new client without an idOperacion: open and close again answer ECI, cash given again is given twice, a client again is CYE", async () => {
+  const { state, today } = cashFixture();
+  const { app, store, post, login } = await open(state);
+  try {
+    const cashier = await login(DEMO_CASHIER_EMAIL), rows = (await store.read()).idempotency.length;
+    const pesos = (parts: string[]) => fields(cashRows(parts).find((row) => row.startsWith("1;"))!);
+    // Pesos closed yesterday with 1000.00 passed to the opening of today.
+    assert.equal(pesos(await post("cashopen", `${cashier}||1000.00|1|${today}`))[1], "1");
+    er(await post("cashopen", `${cashier}|999|1000.00|1|${today}`), "ECI", "1");
+    assert.equal(pesos(await post("cashadd", `${cashier}||10.00||1|${today}`))[4], "1010.00");
+    assert.equal(pesos(await post("cashadd", `${cashier}||10.00||1|${today}`))[4], "1020.00", "the same cash again is given again");
+    assert.equal(pesos(await post("cashclose", `${cashier}||1020.00|0.00|1|${today}`))[1], "2");
+    er(await post("cashclose", `${cashier}||1020.00|0.00|1|${today}`), "ECI", "2");
+    // Nuevo Cliente: the same petition again finds the client it created, by its identification.
+    const body = [cashier, "", "Cliente Sin Clave", "AA-019", "", "", "route-1", ""].join("|");
+    const made = await post("newclient", body);
+    assert.equal(made[0], "OK", made.join("|"));
+    er(await post("newclient", body), "CYE", fields(made[2])[0]);
+    assert.equal((await store.read()).idempotency.length, rows, "no row without a key");
   } finally { await app.close(); }
 });

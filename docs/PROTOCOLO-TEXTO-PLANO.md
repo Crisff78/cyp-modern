@@ -1,10 +1,10 @@
-# Protocolo de texto plano para la aplicación móvil (CYP 0.18)
+# Protocolo de texto plano para la aplicación móvil (CYP 0.19)
 
 Veintiuna peticiones `/cyp_*` que responden en texto plano, separadas por `|`, para que una aplicación móvil hecha por
 otro equipo haga Envíos de Dinero contra CyP y los entregue. Orden de Rardiel del 2026-11-19: «Programalo y deja todo
 listo».
 
-- **El contrato** es [`protocolo-cyp/Protocolo CYP 0.18.txt`](<protocolo-cyp/Protocolo CYP 0.18.txt>): es el documento
+- **El contrato** es [`protocolo-cyp/Protocolo CYP 0.19.txt`](<protocolo-cyp/Protocolo CYP 0.19.txt>): es el documento
   que se le envía a quien programa la aplicación. Si el servidor y ese documento no coinciden, hay un fallo: se
   arregla el servidor o se envía una versión nueva del documento, nunca se deja pasar. El documento describe solo
   lo que existe hoy: no cuenta lo que se cambió o se quitó. Lo nuevo desde la última versión que tiene esa persona
@@ -25,7 +25,8 @@ listo».
   0.13 (pago con tarjeta y porcentajes), en `designs/2026-11-27-tarjeta-y-porcentajes/`; y la 0.14 (los porcentajes al
   iniciar sesión), en `designs/2026-11-27-porcentajes-inicio-sesion/`; y la 0.15 (la Caja de Remesas), la 0.16 (los
   datos del recibo y los envíos entregados), la 0.17 (cancelar un envío) y la 0.18 (crear un cliente), cuatro entregas
-  que se adelantan a lo que la otra parte pedirá, en `designs/2026-12-01-protocolo-adelantado/`. La 0.13 y las siguientes no le llegaron: el documento
+  que se adelantan a lo que la otra parte pedirá, en `designs/2026-12-01-protocolo-adelantado/`; y la 0.19 (el
+  `idOperacion` deja de ser obligatorio, a petición de la otra parte), en `designs/2026-12-07-id-operacion-opcional/`. La 0.13 y las siguientes no le llegaron: el documento
   marca con `(NUEVO)` lo nuevo desde la 0.12.
 
 ## Dónde está cada cosa
@@ -78,12 +79,12 @@ No hay reglas del negocio nuevas ni migración. Lo propio del protocolo es su `i
   - **El estado** sale de `remittanceCashStanding` (`remittances.ts`), con el orden de la web (`cashNotice.ts`): la caja
     de hoy; si no, la más antigua que quedó abierta; si no, ninguna, con el monto de apertura que la central fija. Las
     pruebas la atan a lo que hace `openRemittanceCash`.
-  - **Las tres que escriben** llevan `idOperacion` y un número fijo de datos (`FIXED_DATA`), y terminan con la caja
+  - **Las tres que escriben** llevan `idOperacion` (desde la 0.19, opcional) y un número fijo de datos (`FIXED_DATA`), y terminan con la caja
     que nombran: `idMoneda` y `Fecha`.
     - Una petición que llega tarde, por ejemplo al día siguiente, nunca trabaja sobre la caja de otro día: responde
       `ECI`.
     - Un dato omitido y la versión de la aplicación nunca caen donde va un monto: caen en la `Fecha`, y es `PIN`.
-  - **La petición repetida** responde la caja como está en ese momento y no hace nada dos veces. Su fila de
+  - **La petición repetida con `idOperacion`** responde la caja como está en ese momento y no hace nada dos veces. Su fila de
     `idempotency` es propia (`cyp:usuario:cash:idOperacion`), aparte de las de los envíos, y guarda la caja que tocó.
   - **Un solo código nuevo, `ECI`**, con el `idEstadoCaja` de esa moneda en el Dato: la aplicación vuelve a pedir
     Estado de la Caja. Un monto que no es el que la central espera es `MNC`, con ese monto en el Dato.
@@ -115,7 +116,7 @@ No hay reglas del negocio nuevas ni migración. Lo propio del protocolo es su `i
     central no devuelve nada: anota la referencia y que el usuario dijo que ya se hizo. La caja se mira antes (`CNA`
     antes que `PNV`): una petición con los dos datos de la devolución vacíos responde `PNV` cuando el envío se puede
     cancelar, y la aplicación lo sabe antes de que el banco devuelva nada.
-  - **La petición repetida** responde el registro del envío y no devuelve nada dos veces. Su fila de `idempotency` es
+  - **La petición repetida con `idOperacion`** responde el registro del envío y no devuelve nada dos veces. Su fila de `idempotency` es
     propia (`cyp:usuario:cancel:idOperacion`), como la de la caja: el `OPD` de Registrar Envío sigue queriendo decir
     que ese envío ya se registró.
 - **Crear un cliente (0.18).** La cuarta y última entrega adelantada.
@@ -127,7 +128,7 @@ No hay reglas del negocio nuevas ni migración. Lo propio del protocolo es su `i
     código `INT…` o `CLI…` no es una identificación.
   - **Con la identificación de otro** no crea nada: `CYE` con el `idCliente` de la ficha activa, o `CIN` si todas las que
     la tienen están inactivas.
-  - **La petición repetida** responde la ficha como está ahora (`CIN` si la inactivaron). Su fila de `idempotency` es
+  - **La petición repetida con `idOperacion`** responde la ficha como está ahora (`CIN` si la inactivaron). Su fila de `idempotency` es
     propia (`cyp:usuario:client:idOperacion`) y guarda solo qué ficha es, ningún dato de la persona. La moneda cuenta por
     su código, y vacía es el peso.
 - **Sesión.** Desde la 0.5, `idSesion` son 32 caracteres hexadecimales en mayúsculas: el `id` de su fila de
@@ -172,6 +173,16 @@ No hay reglas del negocio nuevas ni migración. Lo propio del protocolo es su `i
   haya cambiado una tasa o esté cerrada la caja. Otra huella: `OPD` con el `NumEnvio`. Solo se guarda cuando el envío
   se registró. No caduca. **El documento promete 7 días como mínimo:** si algún día se depura la tabla `idempotency`,
   las filas `cyp:` de menos de 7 días no se tocan. (La clave supone que ninguna cuenta tiene el id literal `cyp`.)
+  **Desde la 0.19 es opcional** en las siete peticiones que escriben (la otra parte, 2026-12-07: «Póngalo que no tome
+  en cuenta eso»). Vacío o de menos de 8 caracteres (el `999` que mandaba) no se toma en cuenta (`operationOf`): la
+  petición va sin fila de `idempotency`. De 8 en adelante es una clave y tiene que tener su forma, o `PIN`: un id
+  puesto a propósito nunca se descarta sin avisar. Sin clave, repetir hace esto: `send` registra otro envío y `cashadd`
+  anota el efectivo otra vez; `pay` y `cancel` responden `OK` con el registro, sin mover la caja, solo si esa misma
+  cuenta lo entregó o canceló **por el protocolo, sin clave, hace menos de 15 minutos** (`KEYLESS_REPEAT_MS`): esas dos
+  dejan una fila propia por envío (`cyp:usuario:sin-clave:pay:idEnvio` o `…:cancel:idEnvio`), sin datos de nadie.
+  Una entrega o cancelación hecha con clave, en la web, por otra cuenta o hace más tiempo es `ENP`, para que un `OK`
+  nunca le diga a la aplicación que dé un dinero ya dado. `cashopen` y `cashclose`, `ECI` con el estado de ahora;
+  `newclient`, `CYE` con el `idCliente`.
 - **Entregar (0.7).** `pend` lista los envíos pendientes que la cuenta ve en Entregas de dinero (`canSeeReceipt`), de
   cualquier fecha, con búsqueda sobre la copia de los contactos guardada en el envío (`remittance-delivery-search.ts`).
   `pay` es un adaptador delante de `payRemittance`, la función de `POST /api/envios/:id/pagar`, con tres cosas suyas:
@@ -181,13 +192,14 @@ No hay reglas del negocio nuevas ni migración. Lo propio del protocolo es su `i
   repetida devuelve la respuesta guardada sin tocar la caja, y otro `idOperacion` sobre un envío ya entregado es `ENP`.
   `ENE` solo cuando el envío no existe o la cuenta no lo vería ni pendiente (`deliverableByReference`): así un Cajero
   que intenta entregar lo que otro ya entregó recibe `ENP` y no «no existe». **Orden:** sesión → permiso (`SPE`) →
-  datos (`PIN`) → `idOperacion` (`OK` u `OPD`) → `ENE` → `MNC` → `ENP` → `CFR` → `CNA` → `CSF`. La caja es la de quien
+  datos (`PIN`) → `idOperacion`, si viene (`OK` u `OPD`) → `ENE` → `MNC` → sin `idOperacion`, la misma entrega sin
+  clave de hace menos de 15 minutos (`OK`) → `ENP` → `CFR` → `CNA` → `CSF`. La caja es la de quien
   entrega **en la moneda de destino**, abierta ese día y con fondos. El registro de un envío (el de `recs`, `pend` y
   `pay`) gana el dato 20: la identificación del destinatario guardada en el envío. Una entrega deja traza (`/cyp_pay`)
   y su evento `paid`; una repetición respondida con la respuesta guardada no deja nada.
 - **Importes.** El texto `1500.00` es `150000` centavos. El servidor vuelve a cotizar al registrar y compara
   `TotalAPagar` y `MontoARecibir` con lo que mandó la aplicación; si no coinciden, `CCA`.
-- **Orden de los errores al registrar:** datos mal escritos (`PIN`) → `idOperacion` ya usada → mismo cliente (`MCL`)
+- **Orden de los errores al registrar:** datos mal escritos (`PIN`) → `idOperacion` ya usada, si viene → mismo cliente (`MCL`)
   → remitente (`CNE`, `CIN`, `CFR`) → destinatario (`CNE`, `CIN`) → tasa o monto (`TNE`, `MIN`) → cotización
   cambiada (`CCA`) → pago (`EIS`, `PNV`) → caja (`CNA`).
 - **Lo que escribe el usuario** (`Texto`, `Referencia`, `Banco`, `Nota`): los caracteres de control y las marcas
@@ -406,6 +418,21 @@ Hoy esto solo corre en la central de pruebas, con datos ficticios. Antes de pone
   - **`CIN` dice el número de una ficha inactiva**, que la web no da (Listado de Clientes nunca muestra inactivas).
   - **Las fichas repetidas que ya haya** (la web no compara cédulas al crear un cliente en Clientes) siguen ahí: `CYE` da
     una de las activas.
+- **Sin `idOperacion` (0.19).**
+  - **Un envío que se repite porque no llegó la respuesta se registra dos veces**, y una Entrega a Caja repetida anota
+    el efectivo dos veces. El contrato le dice a la aplicación que antes de repetir mire el Listado de Recibos o el
+    Estado de la Caja, pero eso depende de que lo haga. La central no adivina repeticiones por los datos: dos envíos
+    iguales seguidos pueden ser legítimos.
+  - **Entregar y Cancelar sin clave**: si la misma cuenta repite por el protocolo, antes de 15 minutos, una entrega o
+    una cancelación que hizo sin clave, recibe `OK` con el registro y la caja no se mueve. En esos 15 minutos la central
+    no distingue esa repetición de otra petición de la misma cuenta sobre el mismo envío; el contrato le dice que, si
+    ya dio el dinero con un `OK` anterior de ese envío, no lo dé otra vez. Pasados los 15 minutos, `ENP`: si la
+    respuesta se perdió, el destinatario espera hasta que alguien mire Envíos Entregados o la central.
+  - **Un valor fijo de 8 o más** en el lugar del `idOperacion` sí es una clave: el envío siguiente con otros datos da
+    `OPD` y no se registra. El contrato dice que va vacío.
+  - **Para recuperar la protección sin que la aplicación invente claves**, la central podría dar una (por ejemplo, al
+    final de Cotizar) y la aplicación devolverla en Registrar Envío: es lo que la otra parte dijo («El ID es usted que
+    tiene que devolvermelo a mi»). No se hizo: pidió que no se tome en cuenta, y la regla de hoy lo admite sin cambios.
 - **Lo que no hay.** La aplicación no puede sacar efectivo de la caja sin cerrarla ni corregir o borrar la ficha de un
   cliente. Una entrega no se
   deshace (la central no tiene «anular una entrega»), y la central no guarda qué documento enseñó quien recibió. Si

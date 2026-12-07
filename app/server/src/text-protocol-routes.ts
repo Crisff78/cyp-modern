@@ -1,8 +1,8 @@
-// Plain-text protocol for the mobile application: the petitions of docs/protocolo-cyp/Protocolo CYP 0.18.txt.
+// Plain-text protocol for the mobile application: the petitions of docs/protocolo-cyp/Protocolo CYP 0.19.txt.
 // Each one is a thin adapter in front of the same functions the JSON API uses; no rule of the business lives here.
 // Two things are its own: the idCliente (the number of the internal identification of the client instead of its id,
 // clientIds and clientOf) and, in Entregar Envío, the order of its checks and the idOperacion that tells a repetition
-// from another attempt (pay).
+// from another attempt (pay). Since 0.19 the idOperacion may be left out (operationOf).
 import { createHash } from "node:crypto";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
@@ -179,10 +179,28 @@ function issuerRecord(state: State, transfer: Remittance) {
   const text = (value?: string) => value?.trim() ?? "";
   return record(generic(issuer.name) ? "" : text(issuer.name), text(issuer.slogan), text(issuer.address), text(issuer.phone), text(issuer.rnc), footer);
 }
-/** The idOperacion the application invents for a petition that writes. */
+/**
+ * The idOperacion the application invents for a petition that writes, so that a repetition is not done twice. Since
+ * 0.19 it may be left out (the application asked for it): empty or shorter than 8 characters, like the 999 it sent, it
+ * is not taken into account and the petition goes without a row of that key. From 8 characters on it is a key, and
+ * it has to have its form: one meant as a key is never dropped without a word.
+ */
 const operationOf = (value: string) => {
-  if (!/^[A-Za-z0-9-]{8,64}$/.test(value)) throw value === "" ? missing("idOperacion") : invalid("idOperacion");
+  if (value.length < 8) return undefined;
+  if (!/^[A-Za-z0-9-]{8,64}$/.test(value)) throw invalid("idOperacion");
   return value;
+};
+/**
+ * A delivery or a cancellation made without an idOperacion leaves a row of its own, by the send (`sin-clave` is never
+ * an idOperacion row: those have nothing after the key). For a short while it tells the same petition again (an answer
+ * that was lost) from anything else: a delivery made in the web, by another device or long before is still ENP, so
+ * an OK never tells the application to give money that was already given.
+ */
+const KEYLESS_REPEAT_MS = 15 * 60_000;
+const keylessScope = (actor: User, what: "pay" | "cancel", transferId: string) => `${TEXT_PROTOCOL_CHANNEL}:${actor.id}:sin-clave:${what}:${transferId}`;
+const keylessRepeat = (state: State, actor: User, what: "pay" | "cancel", transferId: string, now: Date) => {
+  const row = state.idempotency.find((item) => item.id === keylessScope(actor, what, transferId));
+  return !!row && now.getTime() - Date.parse(row.createdAt) <= KEYLESS_REPEAT_MS;
 };
 /** An amount written as 1500.00, in cents. */
 const amountOf = (name: string, value: string) => {
@@ -403,8 +421,9 @@ export async function registerTextProtocol(app: FastifyInstance, deps: TextProto
       const actor = currentAccessUser(state, claims);
       authorizeRequest(actor, ...path);
       requireRemittancePermission(actor, permission);
-      const scope = `${TEXT_PROTOCOL_CHANNEL}:${actor.id}:client:${idOperacion}`;
-      const existing = state.idempotency.find((row) => row.id === scope);
+      // Without an idOperacion, the same petition again finds the client it created: CYE with its idCliente.
+      const scope = idOperacion && `${TEXT_PROTOCOL_CHANNEL}:${actor.id}:client:${idOperacion}`;
+      const existing = scope ? state.idempotency.find((row) => row.id === scope) : undefined;
       if (existing) {
         const { clientId } = existing.response as { clientId: string };
         const idCliente = clientIds(state).get(clientId) ?? clientId;
@@ -423,7 +442,7 @@ export async function registerTextProtocol(app: FastifyInstance, deps: TextProto
       const id = registerRemittanceClient(state, actor, remittanceClientDraft.parse({ ...typed, routeId, preferredCurrency }));
       checkCatalogChanges();
       recordMutationTrace(state, actor, "/cyp_newclient", {}, { id }, now);
-      state.idempotency.push({ id: scope, fingerprint, response: { protocol: TEXT_PROTOCOL_CHANNEL, clientId: id }, createdAt: now.toISOString() });
+      if (scope) state.idempotency.push({ id: scope, fingerprint, response: { protocol: TEXT_PROTOCOL_CHANNEL, clientId: id }, createdAt: now.toISOString() });
       return okLine(now, clientRecord(state, actor, id, "recipient"));
     });
   }
@@ -505,8 +524,7 @@ export async function registerTextProtocol(app: FastifyInstance, deps: TextProto
   }
 
   async function send(claims: Claims, parts: string[], now: Date) {
-    const input = namedParameters("send", parts);
-    if (!/^[A-Za-z0-9-]{8,64}$/.test(input.idOperacion)) throw input.idOperacion === "" ? missing("idOperacion") : invalid("idOperacion");
+    const input = namedParameters("send", parts), idOperacion = operationOf(input.idOperacion);
     const senderClientId = idOf("idRemitente", input.idRemitente), recipientClientId = idOf("idDestinatario", input.idDestinatario);
     const sourceCurrency = currencyOf("idMonedaOrigen", input.idMonedaOrigen), destinationCurrency = currencyOf("idMonedaDestino", input.idMonedaDestino);
     const amount = sentAmountOf(input.Monto);
@@ -527,8 +545,9 @@ export async function registerTextProtocol(app: FastifyInstance, deps: TextProto
       const actor = currentAccessUser(state, claims);
       authorizeRequest(actor, ...SEND);
       requireRemittancePermission(actor, "remittances.create");
-      const scope = `${TEXT_PROTOCOL_CHANNEL}:${actor.id}:${input.idOperacion}`;
-      const existing = state.idempotency.find((row) => row.id === scope);
+      // Without an idOperacion nothing tells a repetition from another send: the same petition again registers another.
+      const scope = idOperacion && `${TEXT_PROTOCOL_CHANNEL}:${actor.id}:${idOperacion}`;
+      const existing = scope ? state.idempotency.find((row) => row.id === scope) : undefined;
       if (existing) {
         const saved = existing.response as { envioReference: string; envio: string };
         if (existing.fingerprint !== fingerprint) throw new ProtocolError("OPD", undefined, saved.envioReference);
@@ -559,7 +578,7 @@ export async function registerTextProtocol(app: FastifyInstance, deps: TextProto
       const envio = record(transfer.id, transfer.envioReference, transfer.reciboReference, transfer.operatingCode, protocolStamp(transfer.createdAt),
         moneyText(transfer.amount), moneyText(transfer.commissionAmount), moneyText(totalPaidForTransfer(transfer)), moneyText(payoutOf(transfer)), moneyText(transfer.payment?.changeAmount ?? 0));
       // Kept for as long as the row lives (the document promises seven days at least): the answer of a repeated petition.
-      state.idempotency.push({ id: scope, fingerprint, response: { protocol: TEXT_PROTOCOL_CHANNEL, transferId: transfer.id, envioReference: transfer.envioReference, envio }, createdAt: now.toISOString() });
+      if (scope) state.idempotency.push({ id: scope, fingerprint, response: { protocol: TEXT_PROTOCOL_CHANNEL, transferId: transfer.id, envioReference: transfer.envioReference, envio }, createdAt: now.toISOString() });
       return okLine(now, envio);
     });
   }
@@ -650,8 +669,7 @@ export async function registerTextProtocol(app: FastifyInstance, deps: TextProto
   }
 
   async function pay(claims: Claims, parts: string[], now: Date) {
-    const input = namedParameters("pay", parts);
-    if (!/^[A-Za-z0-9-]{8,64}$/.test(input.idOperacion)) throw input.idOperacion === "" ? missing("idOperacion") : invalid("idOperacion");
+    const input = namedParameters("pay", parts), idOperacion = operationOf(input.idOperacion);
     if (!/^ENV\d{8}$/.test(input.NumEnvio)) throw input.NumEnvio === "" ? missing("NumEnvio") : invalid("NumEnvio");
     const receive = amountOf("MontoARecibir", input.MontoARecibir);
     // With «pay» in front: an idOperacion that was of a send, used again here, is never taken for the same operation.
@@ -663,8 +681,8 @@ export async function registerTextProtocol(app: FastifyInstance, deps: TextProto
       requireRemittancePermission(actor, "remittances.pay");
       // The same idOperacion with the same data is the petition whose answer was lost: the saved answer, and nothing
       // leaves the box again. Any other attempt on a send that is already delivered is answered ENP below.
-      const scope = `${TEXT_PROTOCOL_CHANNEL}:${actor.id}:${input.idOperacion}`;
-      const existing = state.idempotency.find((row) => row.id === scope);
+      const scope = idOperacion && `${TEXT_PROTOCOL_CHANNEL}:${actor.id}:${idOperacion}`;
+      const existing = scope ? state.idempotency.find((row) => row.id === scope) : undefined;
       if (existing) {
         const saved = existing.response as { envioReference: string; envio: string; transferId?: string };
         if (existing.fingerprint !== fingerprint) throw new ProtocolError("OPD", "Ese idOperacion ya se usó con otros datos", saved.envioReference);
@@ -677,6 +695,9 @@ export async function registerTextProtocol(app: FastifyInstance, deps: TextProto
       if (!transfer) throw new ProtocolError("ENE", undefined, input.NumEnvio);
       // What the application showed is what leaves the box: a wrong NumEnvio never delivers the money of another send.
       if (payoutOf(transfer) !== receive) throw new ProtocolError("MNC", undefined, input.NumEnvio);
+      // Without an idOperacion, a send this same user delivered without one a moment ago is the petition whose answer
+      // was lost, as with one: its record, and nothing leaves the box again. Anything else is ENP: «give nothing».
+      if (!scope && transfer.status === "paid" && keylessRepeat(state, actor, "pay", transfer.id, now)) return okLine(now, receiptOf(state)(transfer));
       if (transfer.status !== "pending") throw new ProtocolError("ENP", undefined, STATUS[transfer.status]);
       const checkCatalogChanges = guardCatalogChanges(state, actor, PAY[1]), currency = transfer.destinationCurrency;
       try { payRemittance(state, actor, transfer.id, now); }
@@ -693,7 +714,8 @@ export async function registerTextProtocol(app: FastifyInstance, deps: TextProto
       checkCatalogChanges();
       recordMutationTrace(state, actor, "/cyp_pay", {}, transfer, now);
       const envio = receiptOf(state)(transfer);
-      state.idempotency.push({ id: scope, fingerprint, response: { protocol: TEXT_PROTOCOL_CHANNEL, transferId: transfer.id, envioReference: transfer.envioReference, envio }, createdAt: now.toISOString() });
+      const row = scope ?? keylessScope(actor, "pay", transfer.id);
+      state.idempotency.push({ id: row, fingerprint, response: { protocol: TEXT_PROTOCOL_CHANNEL, transferId: transfer.id, envioReference: transfer.envioReference, envio }, createdAt: now.toISOString() });
       return okLine(now, envio);
     });
   }
@@ -719,8 +741,8 @@ export async function registerTextProtocol(app: FastifyInstance, deps: TextProto
       const actor = currentAccessUser(state, claims);
       authorizeRequest(actor, ...CANCEL);
       requireRemittancePermission(actor, "remittances.cancel");
-      const scope = `${TEXT_PROTOCOL_CHANNEL}:${actor.id}:cancel:${idOperacion}`;
-      const existing = state.idempotency.find((row) => row.id === scope);
+      const scope = idOperacion && `${TEXT_PROTOCOL_CHANNEL}:${actor.id}:cancel:${idOperacion}`;
+      const existing = scope ? state.idempotency.find((row) => row.id === scope) : undefined;
       if (existing) {
         const saved = existing.response as { envioReference: string; envio: string; transferId: string };
         if (existing.fingerprint !== fingerprint) throw new ProtocolError("OPD", "Ese idOperacion ya se usó en otra cancelación. Con esta petición no se canceló nada", saved.envioReference);
@@ -732,6 +754,9 @@ export async function registerTextProtocol(app: FastifyInstance, deps: TextProto
       if (actor.role !== "admin" && transfer.sendingUserId !== actor.id) throw new ProtocolError("EDO", undefined, input.NumEnvio);
       // What the application showed is what goes back: a wrong NumEnvio never cancels another send.
       if (totalPaidForTransfer(transfer) !== total) throw new ProtocolError("MNC", "El TotalAPagar no es el de ese envío. No se canceló nada", input.NumEnvio);
+      // Without an idOperacion, as in Entregar Envío: a send this same user cancelled without one a moment ago answers
+      // its record, and nothing is given back twice. Anything else is ENP.
+      if (!scope && transfer.status === "cancelled" && keylessRepeat(state, actor, "cancel", transfer.id, now)) return okLine(now, receiptOf(state)(transfer));
       if (transfer.status !== "pending") throw new ProtocolError("ENP", undefined, STATUS[transfer.status]);
       // A payment that was not in cash is given back by the bank or the terminal: its reference, and the word of the
       // user that it is done. With cash (or a send of before, with no payment saved) neither comes: the money leaves the box.
@@ -761,7 +786,7 @@ export async function registerTextProtocol(app: FastifyInstance, deps: TextProto
       checkCatalogChanges();
       recordMutationTrace(state, actor, "/cyp_cancel", {}, transfer, now);
       const envio = receiptOf(state)(transfer);
-      state.idempotency.push({ id: scope, fingerprint, response: { protocol: TEXT_PROTOCOL_CHANNEL, transferId: transfer.id, envioReference: transfer.envioReference, envio }, createdAt: now.toISOString() });
+      state.idempotency.push({ id: scope ?? keylessScope(actor, "cancel", transfer.id), fingerprint, response: { protocol: TEXT_PROTOCOL_CHANNEL, transferId: transfer.id, envioReference: transfer.envioReference, envio }, createdAt: now.toISOString() });
       return okLine(now, envio);
     });
   }
@@ -775,9 +800,11 @@ export async function registerTextProtocol(app: FastifyInstance, deps: TextProto
   /**
    * What Abrir Caja, Cerrar Caja and Entrega a Caja share, in the order of send and pay: session, account and permission
    * (by the path of the web that does the same, and by name), the idOperacion, the function of the web and its trace.
-   * The same petition again answers the record of that currency as it stands then, and nothing is done twice.
+   * The same petition again answers the record of that currency as it stands then, and nothing is done twice. Without
+   * an idOperacion there is no row: opening or closing again answers ECI with the state of now, and cash given again is
+   * given twice.
    */
-  function cashChange(command: "cashopen" | "cashclose" | "cashadd", claims: Claims, parts: string[], idOperacion: string, currency: Currency, now: Date,
+  function cashChange(command: "cashopen" | "cashclose" | "cashadd", claims: Claims, parts: string[], idOperacion: string | undefined, currency: Currency, now: Date,
     change: (state: State, actor: User) => { id: string }) {
     // Everything but the session, with the name of the petition in front and the currency by its code, as in a send:
     // 2 or USD is the same petition.
@@ -791,8 +818,8 @@ export async function registerTextProtocol(app: FastifyInstance, deps: TextProto
       requireRemittancePermission(actor, permission);
       // The operations of the box have their own row, apart from the ones of the sends: an idOperacion spent here is
       // never answered in Registrar Envío as a send that was already registered.
-      const scope = `${TEXT_PROTOCOL_CHANNEL}:${actor.id}:cash:${idOperacion}`;
-      const existing = state.idempotency.find((row) => row.id === scope);
+      const scope = idOperacion && `${TEXT_PROTOCOL_CHANNEL}:${actor.id}:cash:${idOperacion}`;
+      const existing = scope ? state.idempotency.find((row) => row.id === scope) : undefined;
       if (existing) {
         if (existing.fingerprint !== fingerprint) throw new ProtocolError("OPD", "Ese idOperacion ya se usó en otra operación de la caja");
         return okLine(now, cashRecord(state, actor, currency, now));
@@ -801,7 +828,7 @@ export async function registerTextProtocol(app: FastifyInstance, deps: TextProto
       const changed = change(state, actor);
       checkCatalogChanges();
       recordMutationTrace(state, actor, `/cyp_${command}`, {}, changed, now);
-      state.idempotency.push({ id: scope, fingerprint, response: { protocol: TEXT_PROTOCOL_CHANNEL, cash: currency, cashId: changed.id }, createdAt: now.toISOString() });
+      if (scope) state.idempotency.push({ id: scope, fingerprint, response: { protocol: TEXT_PROTOCOL_CHANNEL, cash: currency, cashId: changed.id }, createdAt: now.toISOString() });
       return okLine(now, cashRecord(state, actor, currency, now));
     });
   }
