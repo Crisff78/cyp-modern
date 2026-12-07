@@ -1,7 +1,7 @@
 Protocolo de Intercambio de Datos (CyP)
 
- Versión: 0.18
-   Fecha: 01/12/2026
+ Versión: 0.19
+   Fecha: 07/12/2026
 
 
  Aquí le explicamos cómo su aplicación móvil le va a pedir datos a la
@@ -30,8 +30,8 @@ Cómo se hace un envío, paso a paso
     porcentajes llegan al iniciar sesión, y se pueden pedir otra vez con
     Porcentajes (6.3).
  4- Registrar Envío: se mandan los dos clientes, lo cotizado y la forma de
-    pago, junto con un idOperacion que inventa su aplicación para que el
-    envío no se registre dos veces. Para registrar, el usuario tiene que
+    pago. (NUEVO) El idOperacion ya no es obligatorio: si su aplicación no
+    lo usa, va vacío (3.2). Para registrar, el usuario tiene que
     tener abierta su Caja de Remesas. (NUEVO) La caja se puede ver y abrir
     desde la aplicación (7). La central registra el envío y devuelve su
     número y el del recibo.
@@ -52,8 +52,8 @@ Cómo se entrega un envío, paso a paso
  3- El usuario comprueba que la persona es el destinatario (el envío trae
     su identificación) y confirma en pantalla.
  4- Entregar Envío: se mandan el número del envío y lo que hay que
-    entregar, junto con un idOperacion que inventa su aplicación para que
-    el envío no se entregue dos veces. Para entregar, el usuario tiene que
+    entregar. (NUEVO) El idOperacion tampoco es obligatorio aquí (5.2).
+    Para entregar, el usuario tiene que
     tener abierta su Caja de Remesas en la moneda que recibe el
     destinatario, con dinero suficiente. (NUEVO) Desde la aplicación se
     puede abrir esa caja y entregarle efectivo (7).
@@ -287,6 +287,12 @@ línea y sin salto de línea al final. Hay dos formas:
    (se explica en 3.2 y en 5.2). (NUEVO) Lo mismo en Nuevo Cliente (2.4),
    en Cancelar Envío (3.3) y en Abrir Caja, Cerrar Caja y Entrega a Caja
    (7).
+   (NUEVO) Si la petición iba SIN idOperacion, no repita a ciegas
+   Registrar Envío ni Entrega a Caja: la primera pudo hacerse. Mire antes
+   el Listado de Recibos (4.1) o el Estado de la Caja (7.1). Entregar
+   Envío y Cancelar Envío sí se pueden repetir enseguida: si esa misma
+   petición ya se hizo hace menos de 15 minutos, la central responde OK
+   con el envío y no hace nada dos veces (se explica en 5.2 y en 3.3).
  - La excepción es el código HTTP 400: quiere decir que la
    dirección está mal escrita (vea el apartado 3). Repetirla igual no
    sirve: hay que corregirla.
@@ -421,6 +427,12 @@ Lo nuevo de esta versión
  Esto es lo nuevo desde la versión 0.12. En el documento está marcado con
 (NUEVO).
 
+ - Lo último (0.19): el idOperacion ya no es obligatorio, como nos pidió.
+   Si su aplicación no lo usa, mándelo vacío (dos pipes seguidos: ||);
+   con menos de 8 caracteres (por ejemplo 999) tampoco se toma en cuenta.
+   Su lugar se queda: Registrar Envío sigue llevando 16 datos y Entregar
+   Envío 4. En 3.2 dice qué hay que hacer sin él cuando no llega la
+   respuesta.
  - OJO: la respuesta de Iniciar Sesión trae una parte más al final,
    Porcentajes, con los porcentajes de la comisión, del cargo de entrega
    y del recargo de tarjeta de crédito (1.1). Ahora son 6 partes:
@@ -451,8 +463,8 @@ Lo nuevo de esta versión
  - Pagar con Tarjeta, abrir y cerrar la Caja de Remesas, los datos del
    recibo, los envíos entregados, cancelar un envío y crear un cliente ya
    no están en "No incluido en esta versión".
- - En las preguntas del final cambian la 1 y la 6, y hay un punto nuevo,
-   el 13.
+ - En las preguntas del final cambian la 1 y la 6, la 12 ya está
+   respondida, y hay un punto nuevo, el 13.
 
  Lo demás sigue igual que en la 0.12: las peticiones de antes son las
 mismas, y Registrar Envío sigue aceptando sus 16 datos de siempre (los 19
@@ -925,9 +937,12 @@ Funcionalidades
 
  Qué se manda:
 
- idOperacion: Como en Registrar Envío (3.2): su aplicación inventa uno
-              nuevo para cada cliente y, si no llega respuesta o llega EIC,
-              repite la MISMA petición con el MISMO idOperacion. Si el
+ idOperacion: (NUEVO) Puede ir vacío, como en Registrar Envío (3.2). Sin
+              él, la misma petición otra vez responde CYE con el idCliente
+              del cliente que ya se creó.
+              Si lo usa, como en Registrar Envío: su aplicación inventa
+              uno nuevo para cada cliente y, si no llega respuesta o llega
+              EIC, repite la MISMA petición con el MISMO idOperacion. Si el
               cliente ya se había creado, la central responde OK con ese
               cliente y no crea otro. Solo queda usado con un OK. La
               central lo recuerda por lo menos 7 días.
@@ -986,8 +1001,8 @@ Funcionalidades
  6- En los textos, los caracteres ! ; @ vienen como espacios en las
     respuestas, igual que en los demás clientes.
  7- La central comprueba en este orden: la sesión y el permiso (SNE, SNA,
-    SPE), que los datos vengan bien escritos (PIN), el idOperacion (OK u
-    OPD), la ruta (PIN) y la identificación (CYE, CIN).
+    SPE), que los datos vengan bien escritos (PIN), el idOperacion, si
+    viene (OK u OPD), la ruta (PIN) y la identificación (CYE, CIN).
 
  Ejemplo:
 
@@ -1151,13 +1166,29 @@ Funcionalidades
  Si su aplicación manda VersionApp, va después de los 16: es el
  dato 17 ((NUEVO) o el 20, después de los 19). Ojo: si manda 15 datos y
  luego VersionApp, la central cuenta 16 y toma VersionApp por la Nota.
+ (NUEVO) Aunque no use el idOperacion, su lugar se queda, vacío: si lo
+ quita, los demás datos se corren y la central responde PIN.
 
  Qué se manda:
 
- idOperacion: Un código único que su aplicación inventa para CADA envío.
-              De 8 a 64 caracteres: letras, números o guiones (se
-              distinguen mayúsculas de minúsculas). Le recomendamos un
-              UUID. (En LSAN no existe.)
+ idOperacion: (NUEVO) Ya no es obligatorio. Si su aplicación no lo usa,
+              mándelo vacío (dos pipes seguidos: ||). Con menos de 8
+              caracteres (por ejemplo 999) la central tampoco lo toma en
+              cuenta. Lo que no puede mandar es un valor fijo de 8 o más:
+              ese sí lo toma como idOperacion, y el envío siguiente no se
+              registraría (OPD).
+
+              Sin idOperacion, la central registra el envío cada vez que
+              le llega. Si no le llega la respuesta, NO lo mande otra vez
+              a ciegas: la primera pudo registrarse. Busque antes el envío
+              en el Listado de Recibos (4.1); si no está, mándelo de nuevo.
+
+              Si lo quiere usar: un código único que su aplicación inventa
+              para CADA envío. De 8 a 64 caracteres: letras, números o
+              guiones (se distinguen mayúsculas de minúsculas). Le
+              recomendamos un UUID. (En LSAN no existe.) Si trae 8 o más
+              caracteres y alguno no es letra, número o guion, la central
+              responde PIN.
 
               Sirve para que un envío nunca se registre dos veces. Por
               ejemplo: su aplicación manda el envío y se va la señal antes
@@ -1354,9 +1385,8 @@ Funcionalidades
     (ver "Palabras que usamos"). Si no la tiene, la respuesta es ER con CNA
     y su aplicación le avisa de que hay que abrirla. (NUEVO) Se abre desde
     la aplicación con Abrir Caja (7.2), o en la central.
- 2- Los dos clientes tienen que estar ya registrados en la central. Crear
-    (registrar) un cliente nuevo desde la aplicación no entra en esta
-    versión.
+ 2- Los dos clientes tienen que estar ya registrados en la central.
+    (NUEVO) Si alguno no está, se crea antes con Nuevo Cliente (2.4).
  3- (NUEVO) Con Tarjeta también hace falta la Caja de Remesas abierta,
     aunque no entre efectivo en ella.
  4- (NUEVO) Si la central guarda las tarjetas cifradas (en la central de
@@ -1421,6 +1451,10 @@ Funcionalidades
  15 Verificado        (vacío)
  16 Nota              (vacío)
 
+ (NUEVO) La misma petición sin idOperacion (su lugar va vacío):
+
+ Pet: /cyp_send?idSesion||31|47|2|1|100.00|0|105.00|5806.50|1|120.00||||
+
 
 3.3- Cancelar Envío (NUEVO)
 ---------------------------
@@ -1439,7 +1473,14 @@ Funcionalidades
  Qué se manda (SIEMPRE los 7 datos, 6 pipes; con un pago en efectivo los
  dos últimos van vacíos):
 
- idOperacion: Como en Registrar Envío (3.2): su aplicación inventa uno
+ idOperacion: (NUEVO) Puede ir vacío, como en Registrar Envío (3.2). Sin
+              él, si no llega respuesta se puede repetir la misma
+              petición: si ese mismo usuario la canceló desde la
+              aplicación, sin idOperacion, hace menos de 15 minutos, la
+              central responde OK con el mismo Envio y no devuelve nada
+              otra vez. Si no (la canceló otro usuario o la central, o
+              hace más tiempo), responde ENP.
+              Si lo usa, como en Registrar Envío: su aplicación inventa uno
               nuevo para cada cancelación y, si no llega respuesta o llega
               EIC, repite la MISMA petición con el MISMO idOperacion. Si la
               cancelación ya se había hecho, la central responde OK con el
@@ -1505,11 +1546,17 @@ Funcionalidades
     OK, y sale de la caja de la nota 5. Con un ER no se devuelve nada: ENP
     quiere decir que ya se entregó o que ya lo canceló otra operación. Por
     eso nunca cambie el idOperacion de una cancelación que quedó sin
-    respuesta.
+    respuesta. (NUEVO) Sin idOperacion: si repite la cancelación antes de
+    15 minutos, la respuesta es OK con el mismo Envio y la central no
+    devuelve nada otra vez. Devuelva el dinero solo si su aplicación no lo
+    devolvió ya con un OK anterior de ese envío. Pasado ese tiempo llega
+    ENP: no devuelva nada y mire Datos del Recibo (4.2).
  4- Si pagó de OTRA FORMA (2, 3 o 4), la central NO hace la devolución:
     solo anota que el banco o la terminal ya la hicieron. Hágalo así:
     a- Mande la petición con los dos últimos datos vacíos. Si responde
        PNV, el envío se puede cancelar. Con otro ER, no devuelva nada.
+       (NUEVO) Si responde OK, ese envío ya estaba cancelado (por esa
+       misma petición, hace un momento): no devuelva nada.
     b- El usuario hace la devolución en el banco o en la terminal.
     c- Mande la petición con la ReferenciaDevolucion y con
        DevolucionVerificada en 1. Puede llevar el mismo idOperacion.
@@ -1523,12 +1570,14 @@ Funcionalidades
     RegistradoPor de Datos del Recibo (4.2). El Administrador puede
     cancelar el de cualquiera, pero la caja es la de ese usuario.
  7- La central comprueba en este orden: la sesión y el permiso (SNE, SNA,
-    SPE), que los datos vengan bien escritos (PIN), el idOperacion (OK u
-    OPD), que el envío exista (ENE), que sea del usuario (EDO), el monto
-    (MNC), que siga pendiente (ENP), con efectivo que los dos últimos datos
-    vengan vacíos (PIN), que la caja esté abierta (CNA), con otra forma de
-    pago la devolución (PNV, y después PIN si falta la referencia) y, con
-    efectivo, que la caja tenga dinero (CSF).
+    SPE), que los datos vengan bien escritos (PIN), el idOperacion, si
+    viene (OK u OPD), que el envío exista (ENE), que sea del usuario
+    (EDO), el monto (MNC), (NUEVO) sin idOperacion, si es la misma
+    cancelación de hace un momento (OK), que siga pendiente (ENP), con
+    efectivo que los dos últimos datos vengan vacíos (PIN), que la caja
+    esté abierta (CNA), con otra forma de pago la devolución (PNV, y
+    después PIN si falta la referencia) y, con efectivo, que la caja tenga
+    dinero (CSF).
  8- Después de cancelarlo, Datos del Recibo (4.2) trae la fecha, el motivo
     y la referencia de la devolución.
 
@@ -1935,12 +1984,22 @@ Funcionalidades
       ER|FechayHora|Código|Mensaje|Dato
 
  Van SIEMPRE los 4 datos, en ese orden. Si su aplicación manda VersionApp,
- va después de los 4: es el dato 5.
+ va después de los 4: es el dato 5. (NUEVO) Sin idOperacion, su lugar va
+ vacío: idSesion||NumEnvio|MontoARecibir
 
  Qué se manda:
 
- idOperacion: Un código único que su aplicación inventa para CADA entrega,
-              con las mismas reglas que en Registrar Envío (3.2): de 8 a
+ idOperacion: (NUEVO) Puede ir vacío, como en Registrar Envío (3.2). Sin
+              él, si no llega respuesta se puede repetir la misma
+              petición: si ese mismo usuario lo entregó desde la
+              aplicación, sin idOperacion, hace menos de 15 minutos, la
+              central responde OK con el mismo Envio y NO saca el dinero
+              de la caja otra vez. Si no (lo entregó otro usuario o la
+              central, o hace más tiempo), responde ENP.
+
+              Si lo usa: un código único que su aplicación inventa para
+              CADA entrega, con las mismas reglas que en Registrar Envío
+              (3.2): de 8 a
               64 caracteres, letras, números o guiones. Le recomendamos un
               UUID. Tiene que ser uno nuevo: no sirve el del envío que se
               va a entregar ni el de ninguna otra operación.
@@ -2008,7 +2067,7 @@ Funcionalidades
  1- El dinero se le da al destinatario SOLO cuando la central respondió
     OK. Con un ER no se anotó ninguna entrega. Si no llega respuesta,
     repita con el mismo idOperacion hasta que llegue un OK o un ER (punto b
-    de arriba).
+    de arriba). (NUEVO) Si no usa el idOperacion, repita la misma petición.
  2- Para entregar, el usuario tiene que tener abierta su Caja de Remesas
     de ese día en la moneda que RECIBE el destinatario (idMonedaDestino),
     y con dinero suficiente. Ojo: no es la misma caja de Registrar Envío.
@@ -2020,6 +2079,13 @@ Funcionalidades
     cuando el envío lo entregó otra operación (por ejemplo, otro usuario):
     en ese caso no se le da el dinero. Por eso nunca cambie el idOperacion
     de una entrega que quedó sin respuesta.
+    (NUEVO) Sin idOperacion: si repite la entrega antes de 15 minutos, la
+    respuesta es OK con el mismo Envio: es la entrega que se quedó sin
+    respuesta, y es entonces cuando se le da el dinero. Si su aplicación
+    ya le dio el dinero con un OK anterior de ese envío, no lo dé otra
+    vez. Pasado ese tiempo, o si lo entregó otro usuario o la central,
+    llega ENP con el Dato 1: no se da el dinero; mire Envíos Entregados
+    (5.3).
  4- Una entrega no se puede deshacer desde la aplicación. Antes de mandar
     la petición, el usuario comprueba la identificación de la persona
     (dato 20 del registro) y confirma en pantalla.
@@ -2030,9 +2096,10 @@ Funcionalidades
     ni, si no lo registró él, en el Listado de Recibos. (NUEVO) Lo recibe
     en Envíos Entregados (5.3).
  7- La central comprueba en este orden: la sesión y el permiso (SNE, SNA,
-    SPE), que los datos vengan bien escritos (PIN), el idOperacion (OK u
-    OPD), que el envío exista (ENE), el monto (MNC), que siga pendiente
-    (ENP), la ruta (CFR) y la caja (CNA, CSF).
+    SPE), que los datos vengan bien escritos (PIN), el idOperacion, si
+    viene (OK u OPD), que el envío exista (ENE), el monto (MNC), (NUEVO)
+    sin idOperacion, si es la misma entrega de hace un momento (OK), que
+    siga pendiente (ENP), la ruta (CFR) y la caja (CNA, CSF).
 
  Ejemplo:
 
@@ -2045,7 +2112,8 @@ Funcionalidades
 
  /cyp_pay?p=idSesion|8a1f3c5e-7b9d-4e2f-a6c8-0d1e2f3a4b5c|ENV00000048|5806.50|3.0
 
- Si ese envío ya estaba entregado y se pide con otro idOperacion:
+ Si ese envío ya estaba entregado y se pide con otro idOperacion ((NUEVO) o
+ sin idOperacion, si no es la misma entrega de hace un momento):
 
  Res: ER|20261119101600|ENP|Ese envío ya no está pendiente: ya se entregó o se canceló|1
 
@@ -2303,7 +2371,11 @@ Funcionalidades
  no se abre ni se cierra la caja de otro usuario.
 
  Las tres peticiones que cambian la caja (Abrir Caja, Cerrar Caja y
- Entrega a Caja) llevan un idOperacion, igual que Registrar Envío:
+ Entrega a Caja) llevan un idOperacion, igual que Registrar Envío.
+ (NUEVO) Puede ir vacío, como en 3.2. Sin él, repetir Abrir Caja o Cerrar
+ Caja responde ECI con el idEstadoCaja de ahora (puede querer decir que la
+ operación sí se hizo: mire el Estado de la Caja), y repetir Entrega a
+ Caja anota el efectivo otra vez. Si lo usa:
 
    a- Su aplicación inventa un idOperacion nuevo para cada operación y lo
       manda como segundo dato (entre 8 y 64 caracteres: letras sin acento,
@@ -2577,7 +2649,9 @@ Funcionalidades
  A tener en cuenta:
 
  1- Si no llega respuesta, repita siempre con el MISMO idOperacion: con
-    otro, el efectivo se anotaría dos veces.
+    otro, el efectivo se anotaría dos veces. (NUEVO) Sin idOperacion, antes
+    de repetirla pida Estado de la Caja (7.1) y mire el Saldo: si ya subió,
+    la entrega se anotó.
  2- Una entrega a caja no se puede deshacer desde la aplicación, ni se
     puede sacar efectivo de la caja sin cerrarla (vea "No incluido en esta
     versión"). Pida confirmación en pantalla antes de mandarla.
@@ -2643,7 +2717,8 @@ Errores
  EIC - Error Interno de la Central: no se pudo completar. Se puede repetir
        la petición. En Registrar Envío y en Entregar Envío ((NUEVO) y en
        Nuevo Cliente, Cancelar Envío y las tres de la caja que escriben)
-       se repite con el mismo idOperacion.
+       se repite con el mismo idOperacion. (NUEVO) Si iba sin
+       idOperacion, vea el apartado 4 de las Notas Generales.
        Si después de unos 3 intentos sigue llegando EIC, deje de repetir y
        muestre el Mensaje.
  ORC - Operación Rechazada por la Central: la central no aceptó la
@@ -2741,7 +2816,8 @@ salvo estos 13 puntos (diez sobre el formato y tres sobre el contenido). Son
 los que hicimos distinto de LSAN o donde no estamos seguros de cómo trabaja
 usted. Hoy la central funciona como dice el documento también en estos 13.
 
- Por favor, contéstenos los 13 por su número, aunque sea con un "sí". Si
+ Por favor, contéstenos los que siguen abiertos (todos menos el 12) por
+su número, aunque sea con un "sí". Si
 con sus respuestas cambia algo, lo cambiamos en la central y le mandamos
 una versión nueva de este documento.
 
@@ -2807,8 +2883,8 @@ una versión nueva de este documento.
      por su cédula se usa el Listado de Clientes, con la cédula en Texto
      (en CyP hay clientes sin cédula). ¿Le sirve?
 
- 12- idOperacion: en LSAN no existe. ¿Puede su aplicación generarlo,
-     guardarlo y repetirlo cuando no llegue la respuesta?
+ 12- (NUEVO) idOperacion: ya está respondido. Nos pidió que la central no
+     lo tome en cuenta, y desde esta versión no es obligatorio (3.2).
 
  13- (NUEVO) Peticiones adelantadas: las de la Caja de Remesas (sección
      7), Datos del Recibo (4.2), Envíos Entregados (5.3), Cancelar Envío
