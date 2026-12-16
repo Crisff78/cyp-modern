@@ -733,6 +733,10 @@ export class PostgresStore implements Store {
   private pool: pg.Pool;
   constructor(url: string) {
     this.pool = new pg.Pool({ connectionString: url, max: 8 });
+    // pg-pool already removed the idle client. The error can contain its connection details.
+    this.pool.on("error", () => {
+      console.warn("PostgreSQL: se perdió una conexión inactiva.");
+    });
   }
   async readAccess(actor: User, sessionId: unknown) {
     const client = await this.pool.connect();
